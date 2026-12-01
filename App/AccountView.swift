@@ -11,6 +11,8 @@ struct AccountView: View {
     @Environment(SyncStore.self) private var store
     #endif
     @State private var password = ""
+    @State private var diagnostics = ""
+    @State private var showDiagnostics = false
     @State private var isSyncing = false
     @State private var statusMessage = "Connect your SchoolSoft account to sync your schedule."
     @State private var statusType: StatusType = .info
@@ -97,6 +99,9 @@ struct AccountView: View {
                     #endif
                 }
 
+                Button("Run Diagnostics") { runDiagnostics() }
+                    .disabled(isSyncing || schoolURL.isEmpty || username.isEmpty || password.isEmpty)
+
                 Label(statusMessage, systemImage: statusIcon)
                     .font(.footnote)
                     .foregroundStyle(statusColor)
@@ -109,6 +114,33 @@ struct AccountView: View {
         #endif
         .onAppear {
             loadSavedPassword(for: username)
+        }
+        .sheet(isPresented: $showDiagnostics) {
+            NavigationStack {
+                ScrollView {
+                    Text(diagnostics)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding()
+                }
+                .navigationTitle("Diagnostics")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { showDiagnostics = false } }
+                    ToolbarItem(placement: .cancellationAction) { ShareLink(item: diagnostics) }
+                }
+            }
+        }
+    }
+
+    private func runDiagnostics() {
+        isSyncing = true
+        statusMessage = "Running diagnostics..."
+        let creds = SchoolSoftCredentials(schoolURL: schoolURL, username: username, password: password)
+        Task { @MainActor in
+            diagnostics = await liveService.diagnose(using: creds)
+            isSyncing = false
+            statusMessage = "Diagnostics finished."
+            showDiagnostics = true
         }
     }
 

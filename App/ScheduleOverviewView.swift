@@ -109,7 +109,14 @@ private struct ScheduleTabView: View {
                 if let schedule = store.schedule, !schedule.lessons.isEmpty {
                     TimelineView(.periodic(from: .now, by: 60)) { timeline in
                         let days = schedule.weekdayLessons(for: timeline.date)
-                        VStack(spacing: 0) {
+                        TabView(selection: dayBinding(days)) {
+                            ForEach(days) { day in
+                                DayScheduleView(day: day, now: timeline.date)
+                                    .tag(day.date)
+                            }
+                        }
+                        .tabViewStyle(.page(indexDisplayMode: .never))
+                        .safeAreaInset(edge: .bottom) {
                             Picker("Day", selection: dayBinding(days)) {
                                 ForEach(days) { day in
                                     Text(day.date.formatted(.dateTime.weekday(.abbreviated))).tag(day.date)
@@ -117,15 +124,8 @@ private struct ScheduleTabView: View {
                             }
                             .pickerStyle(.segmented)
                             .padding(.horizontal)
-                            .padding(.bottom, 8)
-
-                            TabView(selection: dayBinding(days)) {
-                                ForEach(days) { day in
-                                    DayScheduleView(day: day, now: timeline.date)
-                                        .tag(day.date)
-                                }
-                            }
-                            .tabViewStyle(.page(indexDisplayMode: .never))
+                            .padding(.vertical, 8)
+                            .background(.bar)
                         }
                     }
                 } else {

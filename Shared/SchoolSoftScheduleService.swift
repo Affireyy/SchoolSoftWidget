@@ -160,14 +160,58 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         return nil
     }
 
+    private static func noticePaths(orgId: Int, from: Int, to: Int) -> [String] {
+        [
+            "api/notices/student/\(orgId)/\(from)/\(to)/calendar,schoolcalendar,privatecalendar",
+            "api/notices/student/\(orgId)/\(from)/\(to)/news,schoolnews",
+            "api/news/student/\(orgId)",
+            "api/notifications/student/\(orgId)"
+        ]
+    }
+
+    /// Status and a raw excerpt of every optional endpoint, for the in-app
+    /// diagnostics screen (the exact response shape differs per school).
+    public func diagnose(using credentials: SchoolSoftCredentials) async -> String {
+        do {
+            let session = try await authenticate(using: credentials)
+            let now = Date()
+            let from = Int(now.addingTimeInterval(-30 * 86_400).timeIntervalSince1970 * 1000)
+            let to = Int(now.addingTimeInterval(60 * 86_400).timeIntervalSince1970 * 1000)
+            var paths = ["api/lessons/student/\(session.orgId)", "api/user/get"]
+            paths += Self.noticePaths(orgId: session.orgId, from: from, to: to)
+            paths += ["api/attendance/student/\(session.orgId)", "api/lessons/attendance/student/\(session.orgId)"]
+            var report = ""
+            for path in paths {
+                var request = URLRequest(url: session.baseURL.appendingPathComponent(path))
+                request.setValue(session.token, forHTTPHeaderField: "token")
+                request.setValue(appVersion, forHTTPHeaderField: "appversion")
+                request.setValue(appOS, forHTTPHeaderField: "appos")
+                if let (data, response) = try? await perform(request) {
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                    report += "\(path)\n  -> \(code): \(String(decoding: data.prefix(500), as: UTF8.self))\n\n"
+                } else {
+                    report += "\(path)\n  -> request failed\n\n"
+                }
+            }
+            return report
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     private func retrieveNotifications(_ session: AuthSession) async -> [SchoolNotification]? {
-        for path in ["api/notifications/student/\(session.orgId)", "api/news/student/\(session.orgId)", "api/notices/student/\(session.orgId)"] {
+        let now = Date()
+        let from = Int(now.addingTimeInterval(-30 * 86_400).timeIntervalSince1970 * 1000)
+        let to = Int(now.addingTimeInterval(60 * 86_400).timeIntervalSince1970 * 1000)
+        // The notices endpoint is the one confirmed by community clients of
+        // the SchoolSoft app API; the rest are fallbacks.
+        for path in Self.noticePaths(orgId: session.orgId, from: from, to: to) {
             guard let items = Self.array(from: await getJSON(session, path: path)) else { continue }
             let result = items.enumerated().compactMap { index, item -> SchoolNotification? in
-                let title = Self.string(item, ["title", "header", "heading", "subject", "name"])
-                let body = Self.string(item, ["text", "body", "message", "content", "description", "info"])
+                let title = Self.string(item, ["title", "header", "heading", "subject", "name", "headline"])
+                let body = Self.string(item, ["text", "body", "message", "content", "description", "info", "comment"])
                 guard title != nil || body != nil else { return nil }
-                let date = Self.date(item, ["date", "creDate", "created", "sent", "startDate", "updDate"])
+                let date = Self.date(item, ["startDate", "date", "creDate", "created", "sent", "updDate"])
                 let id = (item["id"] as? Int).map(String.init) ?? "\(index)-\(title ?? body ?? "")"
                 return SchoolNotification(id: id, title: title ?? body ?? "", body: title == nil ? nil : body, date: date)
             }
