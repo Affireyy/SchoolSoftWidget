@@ -100,7 +100,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         var schedule = try await retrieveLessons(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
         let lunch = try? await retrieveLunch(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
         var notifications: [SchoolNotification]?
-        if let web = await openWebSession(session) {
+        if let web = await openWebSession(session, credentials: credentials) {
             await applyAttendance(web, to: &schedule)
             notifications = Self.parseNews(web.startPage)
         }
@@ -170,8 +170,11 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
     public func diagnose(using credentials: SchoolSoftCredentials) async -> String {
         do {
             let session = try await authenticate(using: credentials)
-            guard let web = await openWebSession(session) else { return "Could not open a website session from the app token." }
-            var report = "WEB BASE: \(web.base)\n\nTOKEN: length \(session.token.count), special chars: \(session.token.contains { !$0.isLetter && !$0.isNumber })\nFINAL URL: \(web.finalURL?.absoluteString.replacingOccurrences(of: session.token, with: "TOKEN") ?? "?")\nCOOKIES: \(web.session.configuration.httpCookieStorage?.cookies?.map(\.name).joined(separator: ", ") ?? "none")\n\nSTART PAGE (raw html):\n\(String(web.startPage.prefix(3000)))\n\nSTART PAGE (html, around news):\n"
+            var steps = ""
+            guard let web = await openWebSession(session, credentials: credentials, log: { steps += $0 + "\n" }) else {
+                return "Website sign-in failed:\n\(steps)"
+            }
+            var report = "SIGN-IN STEPS:\n\(steps)\nWEB BASE: \(web.base)\n\nFINAL URL: \(web.finalURL?.absoluteString.replacingOccurrences(of: session.token, with: "TOKEN") ?? "?")\nCOOKIES: \(web.session.configuration.httpCookieStorage?.cookies?.map(\.name).joined(separator: ", ") ?? "none")\n\nSTART PAGE (raw html):\n\(String(web.startPage.prefix(3000)))\n\nSTART PAGE (html, around news):\n"
             let lower = web.startPage.lowercased()
             if let range = lower.range(of: "nyhet") ?? lower.range(of: "news") {
                 let start = web.startPage.index(range.lowerBound, offsetBy: -300, limitedBy: web.startPage.startIndex) ?? web.startPage.startIndex
@@ -220,23 +223,93 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         var finalURL: URL?
     }
 
-    private func openWebSession(_ session: AuthSession) async -> WebSession? {
-        guard let user = await getJSON(session, path: "api/user/get") as? [String: Any],
-              let orgs = user["orgs"] as? [[String: Any]],
-              let tokenLogin = orgs.first?["tokenLogin"] as? String else { return nil }
-        var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "+&=/?#")
-        let encodedToken = session.token.addingPercentEncoding(withAllowedCharacters: allowed) ?? session.token
-        let urlString = tokenLogin.replacingOccurrences(of: "TOKEN_PLACEHOLDER", with: encodedToken)
-        guard let url = URL(string: urlString), let host = url.host,
-              let schoolSegment = session.baseURL.pathComponents.dropFirst().first else { return nil }
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    private static func htmlDecoded(_ value: String) -> String {
+        var result = value
+        let pattern = "&#(x?)([0-9a-fA-F]+);"
+        while let match = result.range(of: pattern, options: .regularExpression) {
+            let token = String(result[match])
+            let isHex = token.contains("x")
+            let digits = token.dropFirst(isHex ? 3 : 2).dropLast()
+            let scalar = UInt32(digits, radix: isHex ? 16 : 10).flatMap(UnicodeScalar.init)
+            result.replaceSubrange(match, with: scalar.map { String(Character($0)) } ?? "")
+        }
+        return result.replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&quot;", with: "\"")
+    }
+
+    private static func inputValue(_ name: String, in html: String) -> String? {
+        for tag in html.matches(of: /<input[^>]*>/) {
+            let text = String(tag.output)
+            guard text.contains("name=\"\(name)\"") else { continue }
+            if let value = text.firstMatch(of: /value="([^"]*)"/) { return htmlDecoded(String(value.output.1)) }
+        }
+        return nil
+    }
+
+    /// Signs into the school website the same way the browser does: through
+    /// the school's SAML single sign-on page (AcadeMedia/GrandID for Rytmus).
+    private func openWebSession(_ session: AuthSession, credentials: SchoolSoftCredentials, log: ((String) -> Void)? = nil) async -> WebSession? {
+        let cookies = HTTPCookieStorage()
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = HTTPCookieStorage()
-        let web = URLSession(configuration: configuration)
-        guard let (data, response) = try? await web.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let base = URL(string: "https://\(host)/\(schoolSegment)") else { return nil }
-        return WebSession(session: web, base: base, startPage: String(decoding: data, as: UTF8.self), finalURL: response.url)
+        configuration.httpCookieStorage = cookies
+        configuration.httpShouldSetCookies = true
+        let follow = URLSession(configuration: configuration)
+        let manual = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        let base = session.baseURL
+
+        func resolve(_ response: URLResponse, _ request: URL) -> URL? {
+            guard let location = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location") else { return nil }
+            return URL(string: location, relativeTo: request)?.absoluteURL
+        }
+
+        do {
+            _ = try await follow.data(from: base.appendingPathComponent("jsp/Login.jsp"))
+            let samlURL = base.appendingPathComponent("samlLogin.jsp")
+            let (_, r1) = try await manual.data(from: samlURL)
+            guard let idpURL = resolve(r1, samlURL) else { log?("step 2: no redirect to the sign-in provider"); return nil }
+            let (_, r2) = try await manual.data(from: idpURL)
+            guard let loginURL = resolve(r2, idpURL) else { log?("step 3: no redirect (\(idpURL.host ?? "?"))"); return nil }
+            let (_, r3) = try await follow.data(from: loginURL)
+            let formURL = r3.url ?? loginURL
+            log?("login form: \(formURL.host ?? "?")")
+
+            var post = URLRequest(url: formURL)
+            post.httpMethod = "POST"
+            post.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            post.httpBody = Self.formEncode(["fc": "", "idpPlugin": "true", "username": credentials.username, "password": credentials.password])
+            let (loginBody, r4) = try await manual.data(for: post)
+            guard let nextURL = resolve(r4, formURL) else {
+                log?("step 5: sign-in rejected (status \((r4 as? HTTPURLResponse)?.statusCode ?? -1)); body: \(String(Self.plainText(String(decoding: loginBody, as: UTF8.self)).prefix(300)))")
+                return nil
+            }
+            let (samlBody, _) = try await follow.data(from: nextURL)
+            let samlHTML = String(decoding: samlBody, as: UTF8.self)
+            guard let samlResponse = Self.inputValue("SAMLResponse", in: samlHTML),
+                  let relayState = Self.inputValue("RelayState", in: samlHTML) else {
+                log?("step 6: no SAMLResponse in page: \(String(Self.plainText(samlHTML).prefix(300)))")
+                return nil
+            }
+            var shib = URLRequest(url: URL(string: "https://\(base.host ?? "sms.schoolsoft.se")/Shibboleth.sso/SAML2/POST")!)
+            shib.httpMethod = "POST"
+            shib.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            shib.httpBody = Self.formEncode(["SAMLResponse": samlResponse, "RelayState": relayState])
+            _ = try await manual.data(for: shib)
+            _ = try await follow.data(from: samlURL)
+
+            let startURL = base.appendingPathComponent("jsp/student/right_student_startpage.jsp")
+            let (data, response) = try await follow.data(from: startURL)
+            log?("start page: \((response as? HTTPURLResponse)?.statusCode ?? -1) \(response.url?.absoluteString ?? "")")
+            return WebSession(session: follow, base: base, startPage: String(decoding: data, as: UTF8.self), finalURL: response.url)
+        } catch {
+            log?("error: \(error.localizedDescription)")
+            return nil
+        }
     }
 
     private static func plainText(_ html: String) -> String {
