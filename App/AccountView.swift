@@ -7,6 +7,9 @@ struct AccountView: View {
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #endif
+    #if os(iOS)
+    @Environment(SyncStore.self) private var store
+    #endif
     @State private var password = ""
     @State private var isSyncing = false
     @State private var statusMessage = "Connect your SchoolSoft account to sync your schedule."
@@ -64,7 +67,7 @@ struct AccountView: View {
                 SecureField("Password", text: $password)
                     .textContentType(.password)
 
-                Text("Your password is encrypted and stored exclusively in the system Keychain.")
+                Text("Your password is stored in the system Keychain. Once signed in, the app syncs automatically.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -146,18 +149,15 @@ struct AccountView: View {
 
         Task { @MainActor in
             do {
-                let schedule = try await liveService.fetchSchedule(using: creds)
-                ScheduleCache.save(schedule)
+                let snapshot = try await liveService.fetchSnapshot(using: creds)
+                ScheduleCache.save(snapshot.schedule)
+                if let lunchMenu = snapshot.lunchMenu { ScheduleCache.save(lunchMenu) }
+                if let notifications = snapshot.notifications { ScheduleCache.save(notifications) }
+                #if os(iOS)
+                store.reload()
+                #endif
                 statusType = .success
-                statusMessage = "Successfully synchronized schedule (\(schedule.lessons.count) lessons found)."
-
-                // Lunch menu is a nice-to-have alongside the class schedule: if it
-                // fails (e.g. the endpoint/field mapping still needs tuning), don't
-                // fail the whole sync over it — the schedule sync above already
-                // succeeded and that's the important part.
-                if let lunchMenu = try? await liveService.fetchLunchMenu(using: creds) {
-                    ScheduleCache.save(lunchMenu)
-                }
+                statusMessage = "Successfully synchronized schedule (\(snapshot.schedule.lessons.count) lessons found)."
             } catch {
                 ScheduleCache.recordError(error.localizedDescription)
                 statusType = .error

@@ -1,12 +1,65 @@
 #if os(iOS)
 import SwiftUI
 
-/// iOS root: the schedule and lunch menu synced by the Account tab, plus
-/// the account/settings screen itself.
-struct RootTabView: View {
-    @State private var selection = ScheduleCache.load() == nil ? Tab.setup : Tab.schedule
+/// Holds the synced data for the iOS app and keeps it fresh automatically.
+@MainActor
+@Observable
+final class SyncStore {
+    var schedule: Schedule? = ScheduleCache.load()
+    var lunchMenu: LunchMenu? = ScheduleCache.loadLunchMenu()
+    var notifications: [SchoolNotification] = ScheduleCache.loadNotifications()
+    var isSyncing = false
+    var statusMessage = "Connect your SchoolSoft account to sync your schedule."
+    var lastError: String?
 
-    private enum Tab { case schedule, lunch, account, setup }
+    private var lastAttempt = Date.distantPast
+    private let client = SchoolSoftClient()
+
+    func reload() {
+        schedule = ScheduleCache.load()
+        lunchMenu = ScheduleCache.loadLunchMenu()
+        notifications = ScheduleCache.loadNotifications()
+    }
+
+    /// Syncs using the saved login. Does nothing without credentials, and
+    /// skips automatic syncs that follow a recent one.
+    func sync(force: Bool = false, minimumInterval: TimeInterval = 120) async {
+        let defaults = UserDefaults.standard
+        let schoolURL = defaults.string(forKey: "schoolURL") ?? ""
+        let username = defaults.string(forKey: "username") ?? ""
+        guard !schoolURL.isEmpty, !username.isEmpty,
+              let password = KeychainHelper.get(for: username), !password.isEmpty,
+              !isSyncing else { return }
+        guard force || Date().timeIntervalSince(lastAttempt) >= minimumInterval else { return }
+
+        lastAttempt = .now
+        isSyncing = true
+        defer { isSyncing = false }
+        do {
+            let snapshot = try await client.fetchSnapshot(
+                using: SchoolSoftCredentials(schoolURL: schoolURL, username: username, password: password)
+            )
+            ScheduleCache.save(snapshot.schedule)
+            if let lunch = snapshot.lunchMenu { ScheduleCache.save(lunch) }
+            if let notifications = snapshot.notifications { ScheduleCache.save(notifications) }
+            lastError = nil
+            statusMessage = "Synchronized \(snapshot.schedule.lessons.count) lessons."
+            reload()
+        } catch {
+            lastError = error.localizedDescription
+            statusMessage = error.localizedDescription
+            ScheduleCache.recordError(error.localizedDescription)
+        }
+    }
+}
+
+/// iOS root: schedule, lunch menu, school notifications and the account/settings screen.
+struct RootTabView: View {
+    @State private var store = SyncStore()
+    @State private var selection = Tab.schedule
+    @Environment(\.scenePhase) private var scenePhase
+
+    private enum Tab { case schedule, lunch, notifications, account }
 
     var body: some View {
         TabView(selection: $selection) {
@@ -16,141 +69,140 @@ struct RootTabView: View {
             LunchTabView()
                 .tabItem { Label("Lunch", systemImage: "fork.knife") }
                 .tag(Tab.lunch)
+            NotificationsTabView()
+                .tabItem { Label("Notifications", systemImage: "bell") }
+                .tag(Tab.notifications)
             AccountView()
                 .tabItem { Label("Account", systemImage: "person.crop.circle") }
                 .tag(Tab.account)
-            SetupGuideView()
-                .tabItem { Label("Setup", systemImage: "questionmark.circle") }
-                .tag(Tab.setup)
         }
-    }
-}
-
-private struct SetupGuideView: View {
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("1. Sync the app") {
-                    step("Open the Account tab.")
-                    step("Enter your School URL (for example https://sms13.schoolsoft.se/yourschool), username and password.")
-                    step("Tap Connect & Sync. Your schedule and lunch menu then appear in the Schedule and Lunch tabs.")
-                }
-                Section("2. Add the widgets") {
-                    step("Touch and hold an empty spot on the Home Screen, then tap + (top left).")
-                    step("Search for \"SchoolSoft\" and add School Schedule and/or Lunch Menu in the size you like.")
-                }
-                Section("3. Set up each widget") {
-                    step("Touch and hold the widget, then tap Edit Widget.")
-                    step("Enter the same School URL, username and password. Each widget needs its own login.")
-                    step("On the large School Schedule widget you can also choose This Week or Today Only. On Lunch Menu you can choose Normal or Vegetarian.")
-                }
-                Section("Good to know") {
-                    step("Until a widget has a login it shows setup instructions instead of data.")
-                    step("The password in a widget is stored in the widget's configuration, not the Keychain.")
-                    step("Apps installed with a free Apple ID expire after 7 days and must be reinstalled.")
-                }
+        .environment(store)
+        .task {
+            if store.schedule == nil && UserDefaults.standard.string(forKey: "username")?.isEmpty ?? true {
+                selection = .account
             }
-            .navigationTitle("Setup")
+            // Refresh every 10 minutes while the app is open.
+            while !Task.isCancelled {
+                await store.sync(minimumInterval: 540)
+                try? await Task.sleep(for: .seconds(600))
+            }
         }
-    }
-
-    private func step(_ text: String) -> some View {
-        Text(text).font(.callout)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await store.sync() } }
+        }
     }
 }
 
 private struct ScheduleTabView: View {
-    @State private var schedule: Schedule?
-    @State private var didScrollToCurrentLesson = false
+    @Environment(SyncStore.self) private var store
+    @State private var selectedDay: Date?
+
+    private var calendar: Calendar {
+        var calendar = Calendar.current
+        calendar.firstWeekday = 2
+        return calendar
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollViewReader { scrollProxy in
-                Group {
-                    if let schedule, !schedule.lessons.isEmpty {
-                        TimelineView(.periodic(from: .now, by: 60)) { timeline in
-                            List {
-                                ForEach(schedule.weekdayLessons(for: timeline.date)) { day in
-                                    Section {
-                                        if day.lessons.isEmpty {
-                                            Text("No lessons").foregroundStyle(.secondary)
-                                        }
-                                        ForEach(Array(day.lessons.enumerated()), id: \.element.id) { index, lesson in
-                                            VStack(alignment: .leading, spacing: 0) {
-                                                LessonRow(
-                                                    lesson: lesson,
-                                                    isCurrent: lesson.isActive(at: timeline.date)
-                                                )
-                                                .id(lesson.id)
-
-                                                if index + 1 < day.lessons.count {
-                                                    let minutes = Int(day.lessons[index + 1].start.timeIntervalSince(lesson.end) / 60)
-                                                    if minutes > 0 {
-                                                        HStack(spacing: 5) {
-                                                            Image(systemName: "cup.and.saucer")
-                                                            Text("\(breakDurationText(minutes)) break")
-                                                        }
-                                                        .font(.caption)
-                                                        .foregroundStyle(.secondary)
-                                                        .padding(.top, 5)
-                                                        .padding(.leading, 4)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    } header: {
-                                        Text(day.date.formatted(.dateTime.weekday(.wide).day().month()))
-                                    }
+            Group {
+                if let schedule = store.schedule, !schedule.lessons.isEmpty {
+                    TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                        let days = schedule.weekdayLessons(for: timeline.date)
+                        VStack(spacing: 0) {
+                            Picker("Day", selection: dayBinding(days)) {
+                                ForEach(days) { day in
+                                    Text(day.date.formatted(.dateTime.weekday(.abbreviated))).tag(day.date)
                                 }
                             }
+                            .pickerStyle(.segmented)
+                            .padding(.horizontal)
+                            .padding(.bottom, 8)
+
+                            TabView(selection: dayBinding(days)) {
+                                ForEach(days) { day in
+                                    DayScheduleView(day: day, now: timeline.date)
+                                        .tag(day.date)
+                                }
+                            }
+                            .tabViewStyle(.page(indexDisplayMode: .never))
                         }
-                    } else {
-                        ContentUnavailableView(
-                            "No Schedule",
-                            systemImage: "calendar",
-                            description: Text("Open the Account tab and tap Connect & Sync to load your schedule.")
-                        )
+                    }
+                } else {
+                    ContentUnavailableView(
+                        "No Schedule",
+                        systemImage: "calendar",
+                        description: Text("Sign in on the Account tab and your schedule will sync automatically.")
+                    )
+                }
+            }
+            .navigationTitle("Schedule")
+            .refreshable { await store.sync(force: true) }
+        }
+    }
+
+    /// Defaults to today, or the next school day on weekends.
+    private func dayBinding(_ days: [WeekdaySchedule]) -> Binding<Date> {
+        Binding(
+            get: {
+                if let selectedDay, days.contains(where: { $0.date == selectedDay }) { return selectedDay }
+                let today = days.first { calendar.isDateInToday($0.date) }
+                return (today ?? days.first { $0.date > .now } ?? days.last)?.date ?? .now
+            },
+            set: { selectedDay = $0 }
+        )
+    }
+}
+
+private struct DayScheduleView: View {
+    let day: WeekdaySchedule
+    let now: Date
+    @State private var didScroll = false
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            List {
+                if day.lessons.isEmpty {
+                    Text("No lessons").foregroundStyle(.secondary)
+                }
+                ForEach(Array(day.lessons.enumerated()), id: \.element.id) { index, lesson in
+                    VStack(alignment: .leading, spacing: 0) {
+                        LessonRow(lesson: lesson, isCurrent: lesson.isActive(at: now), now: now)
+                            .id(lesson.id)
+
+                        if index + 1 < day.lessons.count {
+                            let minutes = Int(day.lessons[index + 1].start.timeIntervalSince(lesson.end) / 60)
+                            if minutes > 0 {
+                                Label("\(breakDurationText(minutes)) break", systemImage: "cup.and.saucer")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.top, 5)
+                                    .padding(.leading, 4)
+                            }
+                        }
                     }
                 }
-                .navigationTitle("Schedule")
-                .onAppear {
-                    schedule = ScheduleCache.load()
-                    scrollToCurrentLesson(using: scrollProxy)
-                }
-                .onChange(of: schedule) { _, _ in
-                    scrollToCurrentLesson(using: scrollProxy)
+            }
+            .onAppear {
+                guard !didScroll,
+                      let target = day.lessons.first(where: { $0.isActive(at: now) })
+                        ?? day.lessons.first(where: { $0.start > now }) else { return }
+                didScroll = true
+                Task { @MainActor in
+                    await Task.yield()
+                    withAnimation { proxy.scrollTo(target.id, anchor: .center) }
                 }
             }
         }
     }
 
     private func breakDurationText(_ minutes: Int) -> String {
-        let minutes = max(1, minutes)
         let hours = minutes / 60
-        let remainingMinutes = minutes % 60
-
-        switch (hours, remainingMinutes) {
-        case (0, _):
-            return "\(minutes) min"
-        case (_, 0):
-            return "\(hours) hr"
-        default:
-            return "\(hours) hr \(remainingMinutes) min"
-        }
-    }
-
-    private func scrollToCurrentLesson(using proxy: ScrollViewProxy) {
-        guard !didScrollToCurrentLesson,
-              let schedule,
-              let lesson = schedule.activeLesson() ?? schedule.nextLesson() else {
-            return
-        }
-        didScrollToCurrentLesson = true
-        Task { @MainActor in
-            await Task.yield()
-            withAnimation {
-                proxy.scrollTo(lesson.id, anchor: .center)
-            }
+        let remaining = minutes % 60
+        switch (hours, remaining) {
+        case (0, _): return "\(minutes) min"
+        case (_, 0): return "\(hours) hr"
+        default: return "\(hours) hr \(remaining) min"
         }
     }
 }
@@ -158,42 +210,112 @@ private struct ScheduleTabView: View {
 private struct LessonRow: View {
     let lesson: Lesson
     let isCurrent: Bool
+    let now: Date
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(lesson.subject).font(.headline)
-                Spacer()
-                if isCurrent {
-                    Label("Now", systemImage: "circle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tint)
-                }
-                Text(lesson.formattedTimeRange)
-                    .font(.subheadline)
-                    .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+        HStack(alignment: .top, spacing: 12) {
+            if lesson.isPast(at: now) && !lesson.isCancelled {
+                Image(systemName: attendanceSymbol)
+                    .foregroundStyle(attendanceColor)
+                    .font(.title3)
+                    .accessibilityLabel(attendanceLabel)
             }
-            let details = [lesson.room, lesson.teacher].compactMap { $0 }.filter { !$0.isEmpty }
-            if !details.isEmpty {
-                Text(details.joined(separator: " · "))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(lesson.subject)
+                        .font(.headline)
+                        .strikethrough(lesson.isCancelled)
+                    Spacer()
+                    if isCurrent && !lesson.isCancelled {
+                        Label("Now", systemImage: "circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tint)
+                    }
+                    Text(lesson.formattedTimeRange)
+                        .font(.subheadline)
+                        .strikethrough(lesson.isCancelled)
+                        .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                }
+                let details = [lesson.isCancelled ? "Cancelled" : nil, lesson.room, lesson.teacher]
+                    .compactMap { $0 }.filter { !$0.isEmpty }
+                if !details.isEmpty {
+                    Text(details.joined(separator: " · "))
+                        .font(.footnote)
+                        .strikethrough(lesson.isCancelled)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
-        .opacity(lesson.isPast() ? 0.6 : 1)
+        .foregroundStyle(lesson.isCancelled ? Color.secondary : Color.primary)
+        .opacity(lesson.isCancelled ? 0.5 : 1)
         .padding(.vertical, isCurrent ? 4 : 0)
-        .listRowBackground(isCurrent ? Color.accentColor.opacity(0.14) : Color.clear)
+        .listRowBackground(isCurrent && !lesson.isCancelled ? Color.accentColor.opacity(0.14) : Color.clear)
+    }
+
+    private var attendanceSymbol: String {
+        lesson.attendance == .unknown ? "circle.fill" : "checkmark.circle.fill"
+    }
+
+    private var attendanceColor: Color {
+        switch lesson.attendance {
+        case .unknown: .gray
+        case .present: .green
+        case .late: .yellow
+        case .absent: .red
+        }
+    }
+
+    private var attendanceLabel: String {
+        switch lesson.attendance {
+        case .unknown: "Attendance not available"
+        case .present: "Present"
+        case .late: "Late"
+        case .absent: "Absent"
+        }
+    }
+}
+
+private struct NotificationsTabView: View {
+    @Environment(SyncStore.self) private var store
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if store.notifications.isEmpty {
+                    ContentUnavailableView(
+                        "No Notifications",
+                        systemImage: "bell",
+                        description: Text("SchoolSoft notifications appear here after your account syncs.")
+                    )
+                } else {
+                    List(store.notifications) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.title).font(.headline)
+                            if let body = item.body {
+                                Text(body).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            if let date = item.date {
+                                Text(date.formatted(.dateTime.day().month().hour().minute()))
+                                    .font(.caption).foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Notifications")
+            .refreshable { await store.sync(force: true) }
+        }
     }
 }
 
 private struct LunchTabView: View {
-    @State private var menu: LunchMenu?
+    @Environment(SyncStore.self) private var store
     @State private var mode: LunchMenuMode = ScheduleCache.lunchMenuMode
 
     var body: some View {
         NavigationStack {
             Group {
-                if let menu, !menu.days.isEmpty {
+                if let menu = store.lunchMenu, !menu.days.isEmpty {
                     List {
                         Picker("Show", selection: $mode) {
                             ForEach(LunchMenuMode.allCases) { Text($0.rawValue).tag($0) }
@@ -215,13 +337,13 @@ private struct LunchTabView: View {
                     ContentUnavailableView(
                         "No Lunch Menu",
                         systemImage: "fork.knife",
-                        description: Text("Open the Account tab and tap Connect & Sync to load the menu.")
+                        description: Text("Sign in on the Account tab and the menu will sync automatically.")
                     )
                 }
             }
             .navigationTitle("Lunch")
+            .refreshable { await store.sync(force: true) }
         }
-        .onAppear { menu = ScheduleCache.loadLunchMenu() }
     }
 }
 #endif

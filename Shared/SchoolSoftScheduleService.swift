@@ -55,6 +55,12 @@ public enum SchoolSoftServiceError: LocalizedError, Sendable {
     }
 }
 
+public struct SyncSnapshot: Sendable {
+    public var schedule: Schedule
+    public var lunchMenu: LunchMenu?
+    public var notifications: [SchoolNotification]?
+}
+
 public protocol SchoolSoftScheduleService: Sendable {
     func fetchSchedule(using credentials: SchoolSoftCredentials) async throws -> Schedule
     func fetchLunchMenu(using credentials: SchoolSoftCredentials) async throws -> LunchMenu
@@ -85,6 +91,111 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
     public func fetchLunchMenu(using credentials: SchoolSoftCredentials) async throws -> LunchMenu {
         let session = try await authenticate(using: credentials)
         return try await retrieveLunch(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
+    }
+
+    /// Fetches everything in one login. Notifications and attendance use
+    /// endpoints that are not confirmed for every school, so they fail soft.
+    public func fetchSnapshot(using credentials: SchoolSoftCredentials) async throws -> SyncSnapshot {
+        let session = try await authenticate(using: credentials)
+        var schedule = try await retrieveLessons(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
+        let lunch = try? await retrieveLunch(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
+        let notifications = await retrieveNotifications(session)
+        if let marks = await retrieveAttendance(session), !marks.isEmpty {
+            for index in schedule.lessons.indices {
+                let key = schedule.lessons[index].id
+                if let mark = marks.first(where: { key.hasPrefix("\($0.key)-w") })?.value {
+                    schedule.lessons[index].attendance = mark
+                }
+            }
+        }
+        return SyncSnapshot(schedule: schedule, lunchMenu: lunch, notifications: notifications)
+    }
+
+    // MARK: - Notifications & attendance
+
+    private func getJSON(_ session: AuthSession, path: String) async -> Any? {
+        var request = URLRequest(url: session.baseURL.appendingPathComponent(path))
+        request.httpMethod = "GET"
+        request.setValue(session.token, forHTTPHeaderField: "token")
+        request.setValue(appVersion, forHTTPHeaderField: "appversion")
+        request.setValue(appOS, forHTTPHeaderField: "appos")
+        guard let (data, response) = try? await perform(request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        #if DEBUG
+        print("SchoolSoft /\(path) raw response:\n\(String(data: data, encoding: .utf8) ?? "")")
+        #endif
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
+    private static func array(from json: Any?) -> [[String: Any]]? {
+        if let list = json as? [[String: Any]] { return list }
+        if let dict = json as? [String: Any] {
+            for value in dict.values { if let list = value as? [[String: Any]] { return list } }
+        }
+        return nil
+    }
+
+    private static func string(_ item: [String: Any], _ keys: [String]) -> String? {
+        for key in keys {
+            if let value = item[key] as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return value.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return nil
+    }
+
+    private static func date(_ item: [String: Any], _ keys: [String]) -> Date? {
+        for key in keys {
+            if let ms = item[key] as? Double { return Date(timeIntervalSince1970: ms > 10_000_000_000 ? ms / 1000 : ms) }
+            if let raw = item[key] as? String {
+                if let iso = ISO8601DateFormatter().date(from: raw) { return iso }
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                for format in ["yyyy-MM-dd HH:mm:ss.S", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd"] {
+                    formatter.dateFormat = format
+                    if let parsed = formatter.date(from: raw) { return parsed }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func retrieveNotifications(_ session: AuthSession) async -> [SchoolNotification]? {
+        for path in ["api/notifications/student/\(session.orgId)", "api/news/student/\(session.orgId)", "api/notices/student/\(session.orgId)"] {
+            guard let items = Self.array(from: await getJSON(session, path: path)) else { continue }
+            let result = items.enumerated().compactMap { index, item -> SchoolNotification? in
+                let title = Self.string(item, ["title", "header", "heading", "subject", "name"])
+                let body = Self.string(item, ["text", "body", "message", "content", "description", "info"])
+                guard title != nil || body != nil else { return nil }
+                let date = Self.date(item, ["date", "creDate", "created", "sent", "startDate", "updDate"])
+                let id = (item["id"] as? Int).map(String.init) ?? "\(index)-\(title ?? body ?? "")"
+                return SchoolNotification(id: id, title: title ?? body ?? "", body: title == nil ? nil : body, date: date)
+            }
+            return result.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+        }
+        return nil
+    }
+
+    /// Maps SchoolSoft lesson id -> attendance for the current data, when the
+    /// school exposes it.
+    private func retrieveAttendance(_ session: AuthSession) async -> [Int: LessonAttendance]? {
+        for path in ["api/attendance/student/\(session.orgId)", "api/lessons/attendance/student/\(session.orgId)"] {
+            guard let items = Self.array(from: await getJSON(session, path: path)) else { continue }
+            var marks: [Int: LessonAttendance] = [:]
+            for item in items {
+                guard let lessonId = (item["lessonId"] as? Int) ?? (item["lesson"] as? Int) else { continue }
+                let raw = Self.string(item, ["status", "attendance", "attendanceType", "absenceType", "type"])?.lowercased() ?? ""
+                if raw.contains("sen") || raw.contains("late") {
+                    marks[lessonId] = .late
+                } else if raw.contains("frånvar") || raw.contains("absen") || raw.contains("skipp") || raw.contains("ogiltig") {
+                    marks[lessonId] = .absent
+                } else if raw.contains("när") || raw.contains("present") {
+                    marks[lessonId] = .present
+                }
+            }
+            return marks
+        }
+        return nil
     }
 
     // MARK: - Shared login + token exchange
@@ -392,7 +503,7 @@ private struct LessonDTO: Codable {
 
         let activeWeeks = Set(weeksIntArray ?? []).union(periodWeeksIntArray ?? [])
         guard !activeWeeks.isEmpty, activeWeeks.contains(weekOfYear) else { return nil }
-        if let excluded = excludingWeeksIntArray, excluded.contains(weekOfYear) { return nil }
+        let isCancelled = excludingWeeksIntArray?.contains(weekOfYear) ?? false
 
         guard let dayId, (0...4).contains(dayId) else { return nil }
         guard let day = calendar.date(byAdding: .day, value: dayId, to: weekStart) else { return nil }
@@ -411,7 +522,8 @@ private struct LessonDTO: Codable {
             room: roomName,
             teacher: (teacherName?.isEmpty ?? true) ? nil : teacherName,
             start: startDate,
-            end: endDate
+            end: endDate,
+            isCancelled: isCancelled
         )
     }
 

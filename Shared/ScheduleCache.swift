@@ -19,6 +19,7 @@ public enum LargeWidgetMode: String, CaseIterable, Identifiable, Sendable {
 private struct CachedState: Codable {
     var scheduleData: Data?
     var lunchMenuData: Data?
+    var notificationsData: Data?
     var lastSync: Date?
     var lastError: String?
     var largeWidgetMode: String?
@@ -122,6 +123,17 @@ public enum ScheduleCache {
     public static func loadLunchMenu() -> LunchMenu? {
         guard let data = readState().lunchMenuData else { return nil }
         return try? JSONDecoder().decode(LunchMenu.self, from: data)
+    }
+
+    public static func save(_ notifications: [SchoolNotification]) {
+        if let data = try? JSONEncoder().encode(notifications) {
+            writeState { state in state.notificationsData = data }
+        }
+    }
+
+    public static func loadNotifications() -> [SchoolNotification] {
+        guard let data = readState().notificationsData else { return [] }
+        return (try? JSONDecoder().decode([SchoolNotification].self, from: data)) ?? []
     }
 
     /// Which layout the large School Schedule widget should use. Defaults

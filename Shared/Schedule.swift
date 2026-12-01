@@ -105,6 +105,10 @@ public struct WeekdaySchedule: Identifiable, Sendable, Equatable {
     }
 }
 
+public enum LessonAttendance: String, Codable, Sendable {
+    case unknown, present, late, absent
+}
+
 public struct Lesson: Codable, Identifiable, Sendable, Equatable {
     public var id: String
     public var subject: String
@@ -112,6 +116,8 @@ public struct Lesson: Codable, Identifiable, Sendable, Equatable {
     public var teacher: String?
     public var start: Date
     public var end: Date
+    public var isCancelled: Bool
+    public var attendance: LessonAttendance
 
     public init(
         id: String = UUID().uuidString,
@@ -119,7 +125,9 @@ public struct Lesson: Codable, Identifiable, Sendable, Equatable {
         room: String? = nil,
         teacher: String? = nil,
         start: Date,
-        end: Date
+        end: Date,
+        isCancelled: Bool = false,
+        attendance: LessonAttendance = .unknown
     ) {
         self.id = id
         self.subject = subject
@@ -127,6 +135,21 @@ public struct Lesson: Codable, Identifiable, Sendable, Equatable {
         self.teacher = teacher
         self.start = start
         self.end = end
+        self.isCancelled = isCancelled
+        self.attendance = attendance
+    }
+
+    // Older caches lack the newer fields, so decode them leniently.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        subject = try c.decode(String.self, forKey: .subject)
+        room = try c.decodeIfPresent(String.self, forKey: .room)
+        teacher = try c.decodeIfPresent(String.self, forKey: .teacher)
+        start = try c.decode(Date.self, forKey: .start)
+        end = try c.decode(Date.self, forKey: .end)
+        isCancelled = try c.decodeIfPresent(Bool.self, forKey: .isCancelled) ?? false
+        attendance = try c.decodeIfPresent(LessonAttendance.self, forKey: .attendance) ?? .unknown
     }
 
     public var durationMinutes: Int {
