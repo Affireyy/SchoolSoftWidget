@@ -12,6 +12,10 @@ import WidgetKit
 /// counterpart before the two were split apart.
 struct AdvancedSettingsView: View {
     @AppStorage("username") private var username = ""
+    @AppStorage("schoolURL") private var schoolURL = ""
+    @State private var diagnostics = ""
+    @State private var showDiagnostics = false
+    @State private var isRunningDiagnostics = false
     @State private var cachedSchedule: Schedule? = ScheduleCache.load()
     @State private var statusMessage: String?
 
@@ -77,6 +81,16 @@ struct AdvancedSettingsView: View {
                 .font(.footnote)
             }
 
+            Section("Diagnostics") {
+                Text("Tests each SchoolSoft connection with your saved login and shows the raw results, which you can share when something isn't syncing.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                Button(isRunningDiagnostics ? "Running…" : "Run Diagnostics", action: runDiagnostics)
+                    .font(.footnote)
+                    .disabled(isRunningDiagnostics)
+            }
+
             Section("Developer / Testing") {
                 Text("Loads placeholder data so you can preview the widgets without a real SchoolSoft account.")
                     .font(.footnote)
@@ -105,6 +119,39 @@ struct AdvancedSettingsView: View {
         #endif
         .onAppear {
             cachedSchedule = ScheduleCache.load()
+        }
+        .sheet(isPresented: $showDiagnostics) {
+            NavigationStack {
+                ScrollView {
+                    Text(diagnostics)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding()
+                }
+                .navigationTitle("Diagnostics")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { showDiagnostics = false } }
+                    ToolbarItem(placement: .cancellationAction) { ShareLink(item: diagnostics) }
+                }
+            }
+            #if os(macOS)
+            .frame(minWidth: 480, minHeight: 400)
+            #endif
+        }
+    }
+
+    private func runDiagnostics() {
+        guard let password = KeychainHelper.get(for: username), !schoolURL.isEmpty, !username.isEmpty else {
+            diagnostics = "Sign in on the Account screen first."
+            showDiagnostics = true
+            return
+        }
+        isRunningDiagnostics = true
+        let creds = SchoolSoftCredentials(schoolURL: schoolURL, username: username, password: password)
+        Task { @MainActor in
+            diagnostics = await SchoolSoftClient().diagnose(using: creds)
+            isRunningDiagnostics = false
+            showDiagnostics = true
         }
     }
 
