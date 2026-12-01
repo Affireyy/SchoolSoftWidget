@@ -171,7 +171,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         do {
             let session = try await authenticate(using: credentials)
             guard let web = await openWebSession(session) else { return "Could not open a website session from the app token." }
-            var report = "WEB BASE: \(web.base)\n\nSTART PAGE (text):\n\(String(Self.plainText(web.startPage).prefix(2500)))\n\nSTART PAGE (html, around news):\n"
+            var report = "WEB BASE: \(web.base)\n\nFINAL URL: \(web.finalURL?.absoluteString.replacingOccurrences(of: session.token, with: "TOKEN") ?? "?")\nCOOKIES: \(web.session.configuration.httpCookieStorage?.cookies?.map(\.name).joined(separator: ", ") ?? "none")\n\nSTART PAGE (raw html):\n\(String(web.startPage.prefix(3000)))\n\nSTART PAGE (html, around news):\n"
             let lower = web.startPage.lowercased()
             if let range = lower.range(of: "nyhet") ?? lower.range(of: "news") {
                 let start = web.startPage.index(range.lowerBound, offsetBy: -300, limitedBy: web.startPage.startIndex) ?? web.startPage.startIndex
@@ -184,8 +184,16 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
             if let past = schedule.lessons.last(where: { $0.end < now }) {
                 let parts = past.id.components(separatedBy: "-w")
                 if parts.count == 2, let id = Int(parts[0]), let week = Int(parts[1]) {
-                    let page = await statusPage(web, lessonId: id, week: week)
-                    report += "\n\nLESSON STATUS \(past.subject) (\(id), week \(week)):\n\(String((page ?? "request failed").prefix(1500)))"
+                    var components = URLComponents(url: web.base.appendingPathComponent("jsp/student/right_student_lesson_status_ajax.jsp"), resolvingAgainstBaseURL: false)
+                    components?.queryItems = [URLQueryItem(name: "week", value: String(week)), URLQueryItem(name: "lesson", value: String(id)), URLQueryItem(name: "_", value: String(Int(now.timeIntervalSince1970 * 1000)))]
+                    var detail = "bad url"
+                    if let url = components?.url {
+                        do {
+                            let (data, response) = try await web.session.data(from: url)
+                            detail = "\((response as? HTTPURLResponse)?.statusCode ?? -1) \(url.absoluteString)\n\(String(decoding: data.prefix(1500), as: UTF8.self))"
+                        } catch { detail = "error: \(error.localizedDescription)" }
+                    }
+                    report += "\n\nLESSON STATUS \(past.subject) (\(id), week \(week)):\n\(detail)"
                 }
             }
             return report
@@ -209,6 +217,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         var session: URLSession
         var base: URL
         var startPage: String
+        var finalURL: URL?
     }
 
     private func openWebSession(_ session: AuthSession) async -> WebSession? {
@@ -224,7 +233,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         guard let (data, response) = try? await web.data(from: url),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let base = URL(string: "https://\(host)/\(schoolSegment)") else { return nil }
-        return WebSession(session: web, base: base, startPage: String(decoding: data, as: UTF8.self))
+        return WebSession(session: web, base: base, startPage: String(decoding: data, as: UTF8.self), finalURL: response.url)
     }
 
     private static func plainText(_ html: String) -> String {
