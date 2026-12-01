@@ -300,7 +300,12 @@ private struct LessonRow: View {
     }
 
     private var attendanceSymbol: String {
-        lesson.attendance == .unknown ? "circle.fill" : "checkmark.circle.fill"
+        switch lesson.attendance {
+        case .unknown: "circle.fill"
+        case .present: "checkmark.circle.fill"
+        case .late: "exclamationmark.circle.fill"
+        case .absent: "exclamationmark.triangle.fill"
+        }
     }
 
     private var attendanceColor: Color {
