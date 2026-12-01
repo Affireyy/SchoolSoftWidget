@@ -205,10 +205,27 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         }
     }
 
-    /// Start-page news scraping is a best effort: items are the text of
-    /// list entries on the page that follow a "news" heading.
-    private static func parseNews(_ html: String) -> [SchoolNotification]? {
-        nil
+    private static func decodeEntities(_ value: String) -> String {
+        let named = ["&nbsp;": " ", "&aring;": "å", "&auml;": "ä", "&ouml;": "ö", "&Aring;": "Å", "&Auml;": "Ä", "&Ouml;": "Ö",
+                     "&eacute;": "é", "&hellip;": "…", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&amp;": "&"]
+        var result = htmlDecoded(value)
+        for (entity, replacement) in named { result = result.replacingOccurrences(of: entity, with: replacement) }
+        return result.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// News items on the student start page: a link to the full post with a
+    /// bold heading and a short excerpt.
+    private static func parseNews(_ html: String) -> [SchoolNotification] {
+        let pattern = #"<a class="toplist-item" href="[^"]*requestid=(\d+)[^"]*">\s*<div class="list-top"></div>\s*<div class="heading_bold">(.*?)</div>\s*<div>(.*?)</div>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else { return [] }
+        let range = NSRange(html.startIndex..., in: html)
+        return regex.matches(in: html, range: range).compactMap { match in
+            func group(_ i: Int) -> String? { Range(match.range(at: i), in: html).map { String(html[$0]) } }
+            guard let id = group(1), let title = group(2) else { return nil }
+            let excerpt = group(3).map(decodeEntities)
+            return SchoolNotification(id: id, title: decodeEntities(title), body: (excerpt?.isEmpty ?? true) ? nil : excerpt, date: nil)
+        }
     }
 
     // MARK: - Web session (attendance, start page)
@@ -310,7 +327,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
             let startURL = base.appendingPathComponent("jsp/student/right_student_startpage.jsp")
             let (data, response) = try await follow.data(from: startURL)
             log?("start page: \((response as? HTTPURLResponse)?.statusCode ?? -1) \(response.url?.absoluteString ?? "")")
-            return WebSession(session: follow, base: base, startPage: String(decoding: data, as: UTF8.self), finalURL: response.url)
+            return WebSession(session: follow, base: base, startPage: Self.pageText(data), finalURL: response.url)
         } catch {
             log?("error: \(error.localizedDescription)")
             return nil
@@ -328,10 +345,13 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
     }
 
     private static func attendance(fromStatusPage html: String) -> LessonAttendance? {
-        let text = plainText(html).lowercased()
-        if text.contains("frånvar") || text.contains("ogiltig") { return .absent }
-        if text.contains("sen ") || text.contains("sen:") || text.hasSuffix(" sen") || text.contains("försen") { return .late }
-        if text.contains("närvarande") { return .present }
+        // The status line sits between the lesson heading and "Lektionen ...".
+        guard let headingEnd = html.range(of: "</span>") else { return nil }
+        let text = plainText(String(html[headingEnd.upperBound...])).lowercased()
+        let status = String(text.prefix(60))
+        if status.contains("frånvar") || status.contains("ogiltig") || status.contains("skolk") { return .absent }
+        if status.hasPrefix("sen") || status.contains("försen") { return .late }
+        if status.hasPrefix("närvarande") { return .present }
         return nil
     }
 
@@ -345,7 +365,12 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         guard let url = components?.url,
               let (data, response) = try? await web.session.data(from: url),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return String(decoding: data, as: UTF8.self)
+        return Self.pageText(data)
+    }
+
+    /// The website pages are ISO-8859-1, not UTF-8.
+    private static func pageText(_ data: Data) -> String {
+        String(data: data, encoding: .isoLatin1) ?? String(decoding: data, as: UTF8.self)
     }
 
     private func applyAttendance(_ web: WebSession, to schedule: inout Schedule) async {
