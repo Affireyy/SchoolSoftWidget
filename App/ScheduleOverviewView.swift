@@ -278,6 +278,11 @@ private struct LessonRow: View {
 private struct NotificationDetailView: View {
     let item: SchoolNotification
 
+    private var rendered: AttributedString {
+        let source = item.fullText ?? item.body ?? ""
+        return (try? AttributedString(markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(source)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -286,7 +291,10 @@ private struct NotificationDetailView: View {
                     Label("Sent \(date.formatted(date: .long, time: .shortened))", systemImage: "clock")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
-                Text(item.fullText ?? item.body ?? "").textSelection(.enabled)
+                if let sender = item.sender {
+                    Label(sender, systemImage: "person").font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text(rendered).textSelection(.enabled)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
@@ -314,7 +322,7 @@ private struct NotificationsTabView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.title).font(.headline)
-                                if let body = item.fullText ?? item.body {
+                                if let body = item.body {
                                     Text(body).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                                 }
                                 if let date = item.date {

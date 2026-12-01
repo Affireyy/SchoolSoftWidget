@@ -102,7 +102,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         var notifications: [SchoolNotification]?
         if let web = await openWebSession(session, credentials: credentials) {
             await applyAttendance(web, to: &schedule)
-            notifications = await loadNewsDetails(web, Self.parseNews(web.startPage))
+            notifications = await loadNews(web)
         }
         return SyncSnapshot(schedule: schedule, lunchMenu: lunch, notifications: notifications)
     }
@@ -182,12 +182,8 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
             } else {
                 report += "(no news section found)"
             }
-            if let first = Self.parseNews(web.startPage).first, let url = newsDetailURL(web, id: first.id),
-               let (data, _) = try? await web.session.data(from: url) {
-                let page = Self.pageText(data)
-                let body = page.range(of: "main content begin").map { String(page[$0.upperBound...]) } ?? page
-                report += "\n\nNEWS DETAIL (html after main content begin, scripts removed):\n\(String(body.replacingOccurrences(of: "(?s)<script.*?</script>", with: "", options: .regularExpression).prefix(6000)))"
-            }
+            let news = await loadNews(web)
+            report += "\n\nNEWS PARSED: \(news.count) posts\n" + news.prefix(2).map { "- \($0.title) | \($0.date.map(String.init(describing:)) ?? "no date") | \($0.sender ?? "-")\n\(String(($0.fullText ?? "").prefix(600)))" }.joined(separator: "\n")
             let schedule = try await retrieveLessons(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
             let now = Date()
             if let past = schedule.lessons.last(where: { $0.end < now }) {
@@ -211,67 +207,16 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         }
     }
 
-    private func newsDetailURL(_ web: WebSession, id: String) -> URL? {
-        var components = URLComponents(url: web.base.appendingPathComponent("jsp/student/right_student_news.jsp"), resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "requestid", value: id), URLQueryItem(name: "type", value: "1"), URLQueryItem(name: "action", value: "view")]
-        return components?.url
-    }
-
-    /// Fetches each post's own page for the full text and the sent date.
-    private func loadNewsDetails(_ web: WebSession, _ items: [SchoolNotification]) async -> [SchoolNotification] {
-        await withTaskGroup(of: (Int, SchoolNotification).self) { group in
-            for (index, item) in items.enumerated() {
-                group.addTask {
-                    var item = item
-                    if let url = self.newsDetailURL(web, id: item.id),
-                       let (data, response) = try? await web.session.data(from: url),
-                       (response as? HTTPURLResponse)?.statusCode == 200 {
-                        let detail = Self.parseNewsDetail(Self.pageText(data), title: item.title, otherTitles: items.map(\.title).filter { $0 != item.title })
-                        item.fullText = detail.text
-                        item.date = detail.date
-                    }
-                    return (index, item)
-                }
-            }
-            var results: [(Int, SchoolNotification)] = []
-            for await result in group { results.append(result) }
-            return results.sorted { $0.0 < $1.0 }.map(\.1)
+    private func loadNews(_ web: WebSession) async -> [SchoolNotification] {
+        let url = web.base.appendingPathComponent("jsp/student/right_student_news.jsp")
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "type", value: "1")]
+        if let url = components?.url, let (data, response) = try? await web.session.data(from: url),
+           (response as? HTTPURLResponse)?.statusCode == 200 {
+            let items = NewsParser.parse(Self.pageText(data))
+            if !items.isEmpty { return items }
         }
-    }
-
-    static func parseNewsDetail(_ html: String, title: String, otherTitles: [String] = []) -> (text: String?, date: Date?) {
-        var cleaned = html.replacingOccurrences(of: "(?i)<br\\s*/?>|</p>|</div>|</tr>", with: "\n", options: .regularExpression)
-        for pattern in ["(?s)<script.*?</script>", "(?s)<style.*?</style>", "<[^>]+>"] {
-            cleaned = cleaned.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
-        }
-        cleaned = decodeEntities(cleaned, keepNewlines: true)
-        var text = cleaned
-        // The page can contain several posts (or a list of them), so take the
-        // occurrence of this title with the longest run before another post's title.
-        var best = ""
-        var searchStart = text.startIndex
-        while let range = text.range(of: title, range: searchStart..<text.endIndex) {
-            var segment = text[range.upperBound...]
-            if let cut = otherTitles.compactMap({ segment.range(of: $0)?.lowerBound }).min() {
-                segment = segment[..<cut]
-            }
-            if segment.count > best.count { best = String(segment) }
-            searchStart = range.upperBound
-        }
-        if !best.isEmpty { text = best }
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        var date: Date?
-        if let match = text.range(of: #"\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?"#, options: .regularExpression) {
-            let raw = String(text[match])
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = raw.count > 10 ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd"
-            date = formatter.date(from: raw)
-            text.removeSubrange(match)
-            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return (text.isEmpty ? nil : text, date)
+        return Self.parseNews(web.startPage)
     }
 
     private static func decodeEntities(_ value: String, keepNewlines: Bool = false) -> String {
