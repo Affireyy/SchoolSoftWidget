@@ -255,9 +255,14 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
     /// Signs into the school website the same way the browser does: through
     /// the school's SAML single sign-on page (AcadeMedia/GrandID for Rytmus).
     private func openWebSession(_ session: AuthSession, credentials: SchoolSoftCredentials, log: ((String) -> Void)? = nil) async -> WebSession? {
-        let cookies = HTTPCookieStorage()
-        let configuration = URLSessionConfiguration.ephemeral
+        // The system cookie jar is used because a hand-made storage object
+        // did not keep the sign-in provider's cookies between requests.
+        let cookies = HTTPCookieStorage.shared
+        cookies.cookies?.filter { $0.domain.contains("grandid") || $0.domain.contains("schoolsoft") }
+            .forEach { cookies.deleteCookie($0) }
+        let configuration = URLSessionConfiguration.default
         configuration.httpCookieStorage = cookies
+        configuration.httpCookieAcceptPolicy = .always
         configuration.httpShouldSetCookies = true
         let follow = URLSession(configuration: configuration)
         let manual = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
@@ -292,7 +297,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
             let samlHTML = String(decoding: samlBody, as: UTF8.self)
             guard let samlResponse = Self.inputValue("SAMLResponse", in: samlHTML),
                   let relayState = Self.inputValue("RelayState", in: samlHTML) else {
-                log?("step 6: no SAMLResponse in page: \(String(Self.plainText(samlHTML).prefix(300)))")
+                log?("cookies: \((cookies.cookies ?? []).map { "\($0.name)@\($0.domain)" }.joined(separator: ", "))\nstep 6 url: \(nextURL.host ?? "?")\(nextURL.path)\nstep 6: no SAMLResponse in page: \(String(Self.plainText(samlHTML).prefix(300)))")
                 return nil
             }
             var shib = URLRequest(url: URL(string: "https://\(base.host ?? "sms.schoolsoft.se")/Shibboleth.sso/SAML2/POST")!)
