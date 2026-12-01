@@ -409,12 +409,6 @@ private struct LunchTabView: View {
             Group {
                 if let menu = store.lunchMenu, !menu.days.isEmpty {
                     List {
-                        Picker("Show", selection: $mode) {
-                            ForEach(LunchMenuMode.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        .onChange(of: mode) { _, newValue in ScheduleCache.lunchMenuMode = newValue }
-
                         let end = Calendar.current.date(byAdding: .day, value: 7, to: weekStart) ?? weekStart
                         let days = menu.days.filter { $0.date >= weekStart && $0.date < end }
                         if days.isEmpty {
@@ -429,6 +423,16 @@ private struct LunchTabView: View {
                                 ForEach(dishes, id: \.self) { Text($0) }
                             }
                         }
+                    }
+                    .safeAreaInset(edge: .bottom) {
+                        Picker("Show", selection: $mode) {
+                            ForEach(LunchMenuMode.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                        .background(.bar)
+                        .onChange(of: mode) { _, newValue in ScheduleCache.lunchMenuMode = newValue }
                     }
                 } else {
                     ContentUnavailableView(
