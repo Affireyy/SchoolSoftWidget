@@ -184,7 +184,9 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
             }
             if let first = Self.parseNews(web.startPage).first, let url = newsDetailURL(web, id: first.id),
                let (data, _) = try? await web.session.data(from: url) {
-                report += "\n\nNEWS DETAIL (raw html):\n\(String(Self.pageText(data).prefix(4000)))"
+                let page = Self.pageText(data)
+                let body = page.range(of: "main content begin").map { String(page[$0.upperBound...]) } ?? page
+                report += "\n\nNEWS DETAIL (html after main content begin, scripts removed):\n\(String(body.replacingOccurrences(of: "(?s)<script.*?</script>", with: "", options: .regularExpression).prefix(6000)))"
             }
             let schedule = try await retrieveLessons(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
             let now = Date()
