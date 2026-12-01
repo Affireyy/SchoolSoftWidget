@@ -171,7 +171,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         do {
             let session = try await authenticate(using: credentials)
             guard let web = await openWebSession(session) else { return "Could not open a website session from the app token." }
-            var report = "WEB BASE: \(web.base)\n\nFINAL URL: \(web.finalURL?.absoluteString.replacingOccurrences(of: session.token, with: "TOKEN") ?? "?")\nCOOKIES: \(web.session.configuration.httpCookieStorage?.cookies?.map(\.name).joined(separator: ", ") ?? "none")\n\nSTART PAGE (raw html):\n\(String(web.startPage.prefix(3000)))\n\nSTART PAGE (html, around news):\n"
+            var report = "WEB BASE: \(web.base)\n\nTOKEN: length \(session.token.count), special chars: \(session.token.contains { !$0.isLetter && !$0.isNumber })\nFINAL URL: \(web.finalURL?.absoluteString.replacingOccurrences(of: session.token, with: "TOKEN") ?? "?")\nCOOKIES: \(web.session.configuration.httpCookieStorage?.cookies?.map(\.name).joined(separator: ", ") ?? "none")\n\nSTART PAGE (raw html):\n\(String(web.startPage.prefix(3000)))\n\nSTART PAGE (html, around news):\n"
             let lower = web.startPage.lowercased()
             if let range = lower.range(of: "nyhet") ?? lower.range(of: "news") {
                 let start = web.startPage.index(range.lowerBound, offsetBy: -300, limitedBy: web.startPage.startIndex) ?? web.startPage.startIndex
@@ -224,7 +224,10 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         guard let user = await getJSON(session, path: "api/user/get") as? [String: Any],
               let orgs = user["orgs"] as? [[String: Any]],
               let tokenLogin = orgs.first?["tokenLogin"] as? String else { return nil }
-        let urlString = tokenLogin.replacingOccurrences(of: "TOKEN_PLACEHOLDER", with: session.token)
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "+&=/?#")
+        let encodedToken = session.token.addingPercentEncoding(withAllowedCharacters: allowed) ?? session.token
+        let urlString = tokenLogin.replacingOccurrences(of: "TOKEN_PLACEHOLDER", with: encodedToken)
         guard let url = URL(string: urlString), let host = url.host,
               let schoolSegment = session.baseURL.pathComponents.dropFirst().first else { return nil }
         let configuration = URLSessionConfiguration.ephemeral
