@@ -224,7 +224,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
                     if let url = self.newsDetailURL(web, id: item.id),
                        let (data, response) = try? await web.session.data(from: url),
                        (response as? HTTPURLResponse)?.statusCode == 200 {
-                        let detail = Self.parseNewsDetail(Self.pageText(data), title: item.title)
+                        let detail = Self.parseNewsDetail(Self.pageText(data), title: item.title, otherTitles: items.map(\.title).filter { $0 != item.title })
                         item.fullText = detail.text
                         item.date = detail.date
                     }
@@ -237,14 +237,26 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         }
     }
 
-    static func parseNewsDetail(_ html: String, title: String) -> (text: String?, date: Date?) {
+    static func parseNewsDetail(_ html: String, title: String, otherTitles: [String] = []) -> (text: String?, date: Date?) {
         var cleaned = html.replacingOccurrences(of: "(?i)<br\\s*/?>|</p>|</div>|</tr>", with: "\n", options: .regularExpression)
         for pattern in ["(?s)<script.*?</script>", "(?s)<style.*?</style>", "<[^>]+>"] {
             cleaned = cleaned.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
         }
         cleaned = decodeEntities(cleaned, keepNewlines: true)
         var text = cleaned
-        if let range = text.range(of: title) { text = String(text[range.upperBound...]) }
+        // The page can contain several posts (or a list of them), so take the
+        // occurrence of this title with the longest run before another post's title.
+        var best = ""
+        var searchStart = text.startIndex
+        while let range = text.range(of: title, range: searchStart..<text.endIndex) {
+            var segment = text[range.upperBound...]
+            if let cut = otherTitles.compactMap({ segment.range(of: $0)?.lowerBound }).min() {
+                segment = segment[..<cut]
+            }
+            if segment.count > best.count { best = String(segment) }
+            searchStart = range.upperBound
+        }
+        if !best.isEmpty { text = best }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var date: Date?
