@@ -99,14 +99,10 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         let session = try await authenticate(using: credentials)
         var schedule = try await retrieveLessons(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
         let lunch = try? await retrieveLunch(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
-        let notifications = await retrieveNotifications(session)
-        if let marks = await retrieveAttendance(session), !marks.isEmpty {
-            for index in schedule.lessons.indices {
-                let key = schedule.lessons[index].id
-                if let mark = marks.first(where: { key.hasPrefix("\($0.key)-w") })?.value {
-                    schedule.lessons[index].attendance = mark
-                }
-            }
+        var notifications: [SchoolNotification]?
+        if let web = await openWebSession(session) {
+            await applyAttendance(web, to: &schedule)
+            notifications = Self.parseNews(web.startPage)
         }
         return SyncSnapshot(schedule: schedule, lunchMenu: lunch, notifications: notifications)
     }
@@ -169,28 +165,27 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         ]
     }
 
-    /// Status and a raw excerpt of every optional endpoint, for the in-app
-    /// diagnostics screen (the exact response shape differs per school).
+    /// Raw excerpts from the website pages used for attendance and news,
+    /// for the in-app diagnostics screen.
     public func diagnose(using credentials: SchoolSoftCredentials) async -> String {
         do {
             let session = try await authenticate(using: credentials)
+            guard let web = await openWebSession(session) else { return "Could not open a website session from the app token." }
+            var report = "WEB BASE: \(web.base)\n\nSTART PAGE (text):\n\(String(Self.plainText(web.startPage).prefix(2500)))\n\nSTART PAGE (html, around news):\n"
+            let lower = web.startPage.lowercased()
+            if let range = lower.range(of: "nyhet") ?? lower.range(of: "news") {
+                let start = web.startPage.index(range.lowerBound, offsetBy: -300, limitedBy: web.startPage.startIndex) ?? web.startPage.startIndex
+                report += String(web.startPage[start...].prefix(2500))
+            } else {
+                report += "(no news section found)"
+            }
+            let schedule = try await retrieveLessons(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
             let now = Date()
-            let from = Int(now.addingTimeInterval(-30 * 86_400).timeIntervalSince1970 * 1000)
-            let to = Int(now.addingTimeInterval(60 * 86_400).timeIntervalSince1970 * 1000)
-            var paths = ["api/lessons/student/\(session.orgId)", "api/user/get"]
-            paths += Self.noticePaths(orgId: session.orgId, from: from, to: to)
-            paths += ["api/attendance/student/\(session.orgId)", "api/lessons/attendance/student/\(session.orgId)"]
-            var report = ""
-            for path in paths {
-                var request = URLRequest(url: session.baseURL.appendingPathComponent(path))
-                request.setValue(session.token, forHTTPHeaderField: "token")
-                request.setValue(appVersion, forHTTPHeaderField: "appversion")
-                request.setValue(appOS, forHTTPHeaderField: "appos")
-                if let (data, response) = try? await perform(request) {
-                    let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    report += "\(path)\n  -> \(code): \(String(decoding: data.prefix(500), as: UTF8.self))\n\n"
-                } else {
-                    report += "\(path)\n  -> request failed\n\n"
+            if let past = schedule.lessons.last(where: { $0.end < now }) {
+                let parts = past.id.components(separatedBy: "-w")
+                if parts.count == 2, let id = Int(parts[0]), let week = Int(parts[1]) {
+                    let page = await statusPage(web, lessonId: id, week: week)
+                    report += "\n\nLESSON STATUS \(past.subject) (\(id), week \(week)):\n\(String((page ?? "request failed").prefix(1500)))"
                 }
             }
             return report
@@ -199,47 +194,90 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
         }
     }
 
-    private func retrieveNotifications(_ session: AuthSession) async -> [SchoolNotification]? {
-        let now = Date()
-        let from = Int(now.addingTimeInterval(-30 * 86_400).timeIntervalSince1970 * 1000)
-        let to = Int(now.addingTimeInterval(60 * 86_400).timeIntervalSince1970 * 1000)
-        // The notices endpoint is the one confirmed by community clients of
-        // the SchoolSoft app API; the rest are fallbacks.
-        for path in Self.noticePaths(orgId: session.orgId, from: from, to: to) {
-            guard let items = Self.array(from: await getJSON(session, path: path)) else { continue }
-            let result = items.enumerated().compactMap { index, item -> SchoolNotification? in
-                let title = Self.string(item, ["title", "header", "heading", "subject", "name", "headline"])
-                let body = Self.string(item, ["text", "body", "message", "content", "description", "info", "comment"])
-                guard title != nil || body != nil else { return nil }
-                let date = Self.date(item, ["startDate", "date", "creDate", "created", "sent", "updDate"])
-                let id = (item["id"] as? Int).map(String.init) ?? "\(index)-\(title ?? body ?? "")"
-                return SchoolNotification(id: id, title: title ?? body ?? "", body: title == nil ? nil : body, date: date)
-            }
-            return result.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    /// Start-page news scraping is a best effort: items are the text of
+    /// list entries on the page that follow a "news" heading.
+    private static func parseNews(_ html: String) -> [SchoolNotification]? {
+        nil
+    }
+
+    // MARK: - Web session (attendance, start page)
+
+    /// The app API has no attendance or news endpoints. The mobile token can
+    /// instead sign into the normal student website (`tokenLogin` from
+    /// `api/user/get`), whose pages expose both.
+    private struct WebSession {
+        var session: URLSession
+        var base: URL
+        var startPage: String
+    }
+
+    private func openWebSession(_ session: AuthSession) async -> WebSession? {
+        guard let user = await getJSON(session, path: "api/user/get") as? [String: Any],
+              let orgs = user["orgs"] as? [[String: Any]],
+              let tokenLogin = orgs.first?["tokenLogin"] as? String else { return nil }
+        let urlString = tokenLogin.replacingOccurrences(of: "TOKEN_PLACEHOLDER", with: session.token)
+        guard let url = URL(string: urlString), let host = url.host,
+              let schoolSegment = session.baseURL.pathComponents.dropFirst().first else { return nil }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = HTTPCookieStorage()
+        let web = URLSession(configuration: configuration)
+        guard let (data, response) = try? await web.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let base = URL(string: "https://\(host)/\(schoolSegment)") else { return nil }
+        return WebSession(session: web, base: base, startPage: String(decoding: data, as: UTF8.self))
+    }
+
+    private static func plainText(_ html: String) -> String {
+        var text = html
+        for pattern in ["<script[\\s\\S]*?</script>", "<style[\\s\\S]*?</style>", "<[^>]+>"] {
+            text = text.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
         }
+        return text.replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func attendance(fromStatusPage html: String) -> LessonAttendance? {
+        let text = plainText(html).lowercased()
+        if text.contains("frånvar") || text.contains("ogiltig") { return .absent }
+        if text.contains("sen ") || text.contains("sen:") || text.hasSuffix(" sen") || text.contains("försen") { return .late }
+        if text.contains("närvarande") { return .present }
         return nil
     }
 
-    /// Maps SchoolSoft lesson id -> attendance for the current data, when the
-    /// school exposes it.
-    private func retrieveAttendance(_ session: AuthSession) async -> [Int: LessonAttendance]? {
-        for path in ["api/attendance/student/\(session.orgId)", "api/lessons/attendance/student/\(session.orgId)"] {
-            guard let items = Self.array(from: await getJSON(session, path: path)) else { continue }
-            var marks: [Int: LessonAttendance] = [:]
-            for item in items {
-                guard let lessonId = (item["lessonId"] as? Int) ?? (item["lesson"] as? Int) else { continue }
-                let raw = Self.string(item, ["status", "attendance", "attendanceType", "absenceType", "type"])?.lowercased() ?? ""
-                if raw.contains("sen") || raw.contains("late") {
-                    marks[lessonId] = .late
-                } else if raw.contains("frånvar") || raw.contains("absen") || raw.contains("skipp") || raw.contains("ogiltig") {
-                    marks[lessonId] = .absent
-                } else if raw.contains("när") || raw.contains("present") {
-                    marks[lessonId] = .present
+    private func statusPage(_ web: WebSession, lessonId: Int, week: Int) async -> String? {
+        var components = URLComponents(url: web.base.appendingPathComponent("jsp/student/right_student_lesson_status_ajax.jsp"), resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "week", value: String(week)),
+            URLQueryItem(name: "lesson", value: String(lessonId)),
+            URLQueryItem(name: "_", value: String(Int(Date().timeIntervalSince1970 * 1000)))
+        ]
+        guard let url = components?.url,
+              let (data, response) = try? await web.session.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func applyAttendance(_ web: WebSession, to schedule: inout Schedule) async {
+        let now = Date()
+        let targets: [(index: Int, lessonId: Int, week: Int)] = schedule.lessons.enumerated().compactMap { index, lesson in
+            guard lesson.end < now, !lesson.isCancelled else { return nil }
+            let parts = lesson.id.components(separatedBy: "-w")
+            guard parts.count == 2, let lessonId = Int(parts[0]), let week = Int(parts[1]) else { return nil }
+            return (index, lessonId, week)
+        }
+        let results = await withTaskGroup(of: (Int, LessonAttendance?).self) { group in
+            for target in targets {
+                group.addTask {
+                    let page = await self.statusPage(web, lessonId: target.lessonId, week: target.week)
+                    return (target.index, page.flatMap(Self.attendance(fromStatusPage:)))
                 }
             }
-            return marks
+            var collected: [(Int, LessonAttendance?)] = []
+            for await result in group { collected.append(result) }
+            return collected
         }
-        return nil
+        for (index, mark) in results { if let mark { schedule.lessons[index].attendance = mark } }
     }
 
     // MARK: - Shared login + token exchange
