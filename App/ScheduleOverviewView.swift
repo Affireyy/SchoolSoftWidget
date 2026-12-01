@@ -96,6 +96,7 @@ struct RootTabView: View {
 private struct ScheduleTabView: View {
     @Environment(SyncStore.self) private var store
     @State private var selectedDay: Date?
+    @Environment(\.scenePhase) private var scenePhase
 
     private var calendar: Calendar {
         var calendar = Calendar.current
@@ -119,7 +120,10 @@ private struct ScheduleTabView: View {
                         .safeAreaInset(edge: .bottom) {
                             Picker("Day", selection: dayBinding(days)) {
                                 ForEach(days) { day in
-                                    Text(day.date.formatted(.dateTime.weekday(.abbreviated))).tag(day.date)
+                                    Text(calendar.isDateInToday(day.date)
+                                         ? "● " + day.date.formatted(.dateTime.weekday(.abbreviated))
+                                         : day.date.formatted(.dateTime.weekday(.abbreviated)))
+                                        .tag(day.date)
                                 }
                             }
                             .pickerStyle(.segmented)
@@ -137,6 +141,11 @@ private struct ScheduleTabView: View {
                 }
             }
             .navigationTitle("Schedule")
+            // Jump back to today whenever the tab or app comes back into view.
+            .onAppear { selectedDay = nil }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { selectedDay = nil }
+            }
             .refreshable { await store.sync(force: true) }
         }
     }
