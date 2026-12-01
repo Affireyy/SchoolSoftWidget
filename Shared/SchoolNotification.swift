@@ -5,11 +5,13 @@ public struct SchoolNotification: Codable, Identifiable, Sendable, Equatable {
     public var title: String
     public var body: String?
     public var date: Date?
+    public var fullText: String?
 
-    public init(id: String, title: String, body: String? = nil, date: Date? = nil) {
+    public init(id: String, title: String, body: String? = nil, date: Date? = nil, fullText: String? = nil) {
         self.id = id
         self.title = title
         self.body = body
         self.date = date
+        self.fullText = fullText
     }
 }

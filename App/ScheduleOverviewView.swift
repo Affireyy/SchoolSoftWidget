@@ -275,6 +275,26 @@ private struct LessonRow: View {
     }
 }
 
+private struct NotificationDetailView: View {
+    let item: SchoolNotification
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(item.title).font(.title2.bold())
+                if let date = item.date {
+                    Label("Sent \(date.formatted(date: .long, time: .shortened))", systemImage: "clock")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text(item.fullText ?? item.body ?? "").textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 private struct NotificationsTabView: View {
     @Environment(SyncStore.self) private var store
 
@@ -289,14 +309,18 @@ private struct NotificationsTabView: View {
                     )
                 } else {
                     List(store.notifications) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title).font(.headline)
-                            if let body = item.body {
-                                Text(body).font(.subheadline).foregroundStyle(.secondary)
-                            }
-                            if let date = item.date {
-                                Text(date.formatted(.dateTime.day().month().hour().minute()))
-                                    .font(.caption).foregroundStyle(.tertiary)
+                        NavigationLink {
+                            NotificationDetailView(item: item)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title).font(.headline)
+                                if let body = item.fullText ?? item.body {
+                                    Text(body).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                                }
+                                if let date = item.date {
+                                    Text(date.formatted(.dateTime.day().month().year().hour().minute()))
+                                        .font(.caption).foregroundStyle(.tertiary)
+                                }
                             }
                         }
                     }
