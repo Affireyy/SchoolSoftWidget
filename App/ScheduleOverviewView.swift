@@ -184,8 +184,8 @@ private struct WeekNavigator: ToolbarContent {
     }
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            HStack {
+        ToolbarItem(placement: .principal) {
+            HStack(spacing: 16) {
                 Button { offset -= 1; onChange() } label: { Image(systemName: "chevron.left") }
                     .accessibilityLabel("Previous week")
                 Text(title).font(.headline).monospacedDigit()

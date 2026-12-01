@@ -97,7 +97,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
     /// endpoints that are not confirmed for every school, so they fail soft.
     public func fetchSnapshot(using credentials: SchoolSoftCredentials) async throws -> SyncSnapshot {
         let session = try await authenticate(using: credentials)
-        var schedule = try await retrieveLessons(baseURL: session.baseURL, token: session.token, orgId: session.orgId, weeks: -4...8)
+        var schedule = try await retrieveLessons(baseURL: session.baseURL, token: session.token, orgId: session.orgId, weeks: -10...10)
         let lunch = try? await retrieveLunch(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
         var notifications: [SchoolNotification]?
         if let web = await openWebSession(session, credentials: credentials) {
