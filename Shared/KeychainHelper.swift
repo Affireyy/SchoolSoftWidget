@@ -57,3 +57,29 @@ public enum KeychainHelper {
         return status == errSecSuccess || status == errSecItemNotFound
     }
 }
+
+/// The app's login, saved in the Keychain so the iOS widget extension (which
+/// shares the app's keychain access group) can sign in without being typed
+/// the credentials again.
+public enum SharedLogin {
+    private static let account = "shared-login"
+
+    private struct Stored: Codable {
+        var schoolURL: String
+        var username: String
+        var password: String
+    }
+
+    public static func save(_ credentials: SchoolSoftCredentials) {
+        let stored = Stored(schoolURL: credentials.schoolURL, username: credentials.username, password: credentials.password)
+        guard let data = try? JSONEncoder().encode(stored), let json = String(data: data, encoding: .utf8) else { return }
+        KeychainHelper.save(password: json, for: account)
+    }
+
+    public static func load() -> SchoolSoftCredentials? {
+        guard let json = KeychainHelper.get(for: account),
+              let stored = try? JSONDecoder().decode(Stored.self, from: Data(json.utf8)),
+              !stored.schoolURL.isEmpty, !stored.username.isEmpty, !stored.password.isEmpty else { return nil }
+        return SchoolSoftCredentials(schoolURL: stored.schoolURL, username: stored.username, password: stored.password)
+    }
+}

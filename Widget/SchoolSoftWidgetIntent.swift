@@ -28,33 +28,35 @@ public enum LunchModeOption: String, AppEnum {
 }
 
 /// Shared by both widget intents. Free (non-paid) signing has no App Groups,
-/// so the widget can't read what the app synced; each widget is configured
-/// directly (long-press → Edit Widget) and fetches its own data. The
-/// password is stored in the widget configuration by the system, not in the
-/// Keychain.
+/// so the widget can't read what the app synced; it fetches its own data
+/// instead. It signs in with the login saved by the app (shared Keychain
+/// access group), unless a School URL, Username and Password are typed into
+/// the widget's own settings, which then take priority.
 enum WidgetSync {
-    static let setupMessage = "Not set up yet. Long-press this widget, tap Edit Widget, and enter your School URL, Username and Password."
+    static let setupMessage = "Not set up yet. Sign in once in the SchoolSoft app (Account tab) and this widget will use that login."
 
     static func credentials(url: String?, username: String?, password: String?) -> SchoolSoftCredentials? {
-        guard let url, let username, let password,
-              !url.trimmingCharacters(in: .whitespaces).isEmpty,
-              !username.trimmingCharacters(in: .whitespaces).isEmpty,
-              !password.isEmpty else { return nil }
-        return SchoolSoftCredentials(schoolURL: url, username: username, password: password)
+        if let url, let username, let password,
+           !url.trimmingCharacters(in: .whitespaces).isEmpty,
+           !username.trimmingCharacters(in: .whitespaces).isEmpty,
+           !password.isEmpty {
+            return SchoolSoftCredentials(schoolURL: url, username: username, password: password)
+        }
+        return SharedLogin.load()
     }
 }
 
 public struct ScheduleWidgetIntent: WidgetConfigurationIntent {
     public static var title: LocalizedStringResource = "School Schedule"
-    public static var description = IntentDescription("Your SchoolSoft login, used by the widget to sync directly.")
+    public static var description = IntentDescription("Uses the login from the app. Fill in the fields only to override it.")
 
-    @Parameter(title: "School URL")
+    @Parameter(title: "School URL (optional)")
     public var schoolURL: String?
 
-    @Parameter(title: "Username")
+    @Parameter(title: "Username (optional)")
     public var username: String?
 
-    @Parameter(title: "Password")
+    @Parameter(title: "Password (optional)")
     public var password: String?
 
     @Parameter(title: "Large Widget Shows", default: .week)
@@ -100,15 +102,15 @@ public struct ScheduleWidgetIntent: WidgetConfigurationIntent {
 
 public struct LunchWidgetIntent: WidgetConfigurationIntent {
     public static var title: LocalizedStringResource = "Lunch Menu"
-    public static var description = IntentDescription("Your SchoolSoft login, used by the widget to sync directly.")
+    public static var description = IntentDescription("Uses the login from the app. Fill in the fields only to override it.")
 
-    @Parameter(title: "School URL")
+    @Parameter(title: "School URL (optional)")
     public var schoolURL: String?
 
-    @Parameter(title: "Username")
+    @Parameter(title: "Username (optional)")
     public var username: String?
 
-    @Parameter(title: "Password")
+    @Parameter(title: "Password (optional)")
     public var password: String?
 
     @Parameter(title: "Lunch Option", default: .normal)

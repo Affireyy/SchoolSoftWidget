@@ -97,7 +97,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
     /// endpoints that are not confirmed for every school, so they fail soft.
     public func fetchSnapshot(using credentials: SchoolSoftCredentials) async throws -> SyncSnapshot {
         let session = try await authenticate(using: credentials)
-        var schedule = try await retrieveLessons(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
+        var schedule = try await retrieveLessons(baseURL: session.baseURL, token: session.token, orgId: session.orgId, weeks: -4...8)
         let lunch = try? await retrieveLunch(baseURL: session.baseURL, token: session.token, orgId: session.orgId)
         var notifications: [SchoolNotification]?
         if let web = await openWebSession(session, credentials: credentials) {
@@ -394,8 +394,10 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
 
     private func applyAttendance(_ web: WebSession, to schedule: inout Schedule) async {
         let now = Date()
+        // Only the last couple of weeks, to keep the number of requests down.
+        let cutoff = now.addingTimeInterval(-14 * 86_400)
         let targets: [(index: Int, lessonId: Int, week: Int)] = schedule.lessons.enumerated().compactMap { index, lesson in
-            guard lesson.end < now, !lesson.isCancelled else { return nil }
+            guard lesson.end < now, lesson.end > cutoff, !lesson.isCancelled else { return nil }
             let parts = lesson.id.components(separatedBy: "-w")
             guard parts.count == 2, let lessonId = Int(parts[0]), let week = Int(parts[1]) else { return nil }
             return (index, lessonId, week)
@@ -504,7 +506,7 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
 
     // MARK: - Lessons
 
-    private func retrieveLessons(baseURL: URL, token: String, orgId: Int) async throws -> Schedule {
+    private func retrieveLessons(baseURL: URL, token: String, orgId: Int, weeks: ClosedRange<Int> = 0...0) async throws -> Schedule {
         let scheduleURL = baseURL.appendingPathComponent("api/lessons/student/\(orgId)")
 
         var request = URLRequest(url: scheduleURL)
@@ -531,14 +533,14 @@ public final class SchoolSoftClient: SchoolSoftScheduleService {
 
             var weekCalendar = Calendar(identifier: .iso8601)
             weekCalendar.timeZone = .current
-            let today = Date()
-            let weekOfYear = weekCalendar.component(.weekOfYear, from: today)
-            guard let weekStart = weekCalendar.dateInterval(of: .weekOfYear, for: today)?.start else {
-                throw SchoolSoftServiceError.parsingError("Could not determine the current week.")
-            }
-
-            let lessons = dtoLessons.compactMap {
-                $0.lesson(forWeek: weekOfYear, weekStart: weekStart, calendar: weekCalendar)
+            var lessons: [Lesson] = []
+            for offset in weeks {
+                guard let date = weekCalendar.date(byAdding: .weekOfYear, value: offset, to: Date()),
+                      let weekStart = weekCalendar.dateInterval(of: .weekOfYear, for: date)?.start else { continue }
+                let weekOfYear = weekCalendar.component(.weekOfYear, from: date)
+                lessons += dtoLessons.compactMap {
+                    $0.lesson(forWeek: weekOfYear, weekStart: weekStart, calendar: weekCalendar)
+                }
             }
             return Schedule(lessons: lessons, lastUpdated: .now)
         } catch let error as SchoolSoftServiceError {

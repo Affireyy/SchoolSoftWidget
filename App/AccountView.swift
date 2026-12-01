@@ -172,6 +172,9 @@ struct AccountView: View {
 
         // Save password securely to Keychain
         KeychainHelper.save(password: password, for: username)
+        #if os(iOS)
+        SharedLogin.save(SchoolSoftCredentials(schoolURL: schoolURL, username: username, password: password))
+        #endif
 
         isSyncing = true
         statusType = .info

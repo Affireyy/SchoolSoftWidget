@@ -36,9 +36,9 @@ final class SyncStore {
         isSyncing = true
         defer { isSyncing = false }
         do {
-            let snapshot = try await client.fetchSnapshot(
-                using: SchoolSoftCredentials(schoolURL: schoolURL, username: username, password: password)
-            )
+            let credentials = SchoolSoftCredentials(schoolURL: schoolURL, username: username, password: password)
+            SharedLogin.save(credentials)
+            let snapshot = try await client.fetchSnapshot(using: credentials)
             ScheduleCache.save(snapshot.schedule)
             if let lunch = snapshot.lunchMenu { ScheduleCache.save(lunch) }
             if let notifications = snapshot.notifications { ScheduleCache.save(notifications) }
@@ -96,6 +96,7 @@ struct RootTabView: View {
 private struct ScheduleTabView: View {
     @Environment(SyncStore.self) private var store
     @State private var selectedDay: Date?
+    @State private var weekOffset = 0
     @Environment(\.scenePhase) private var scenePhase
 
     private var calendar: Calendar {
@@ -109,7 +110,8 @@ private struct ScheduleTabView: View {
             Group {
                 if let schedule = store.schedule, !schedule.lessons.isEmpty {
                     TimelineView(.periodic(from: .now, by: 60)) { timeline in
-                        let days = schedule.weekdayLessons(for: timeline.date)
+                        let shown = calendar.date(byAdding: .weekOfYear, value: weekOffset, to: timeline.date) ?? timeline.date
+                        let days = schedule.weekdayLessons(for: shown)
                         TabView(selection: dayBinding(days)) {
                             ForEach(days) { day in
                                 DayScheduleView(day: day, now: timeline.date)
@@ -141,10 +143,14 @@ private struct ScheduleTabView: View {
                 }
             }
             .navigationTitle("Schedule")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                WeekNavigator(offset: $weekOffset, reference: .now) { selectedDay = nil }
+            }
             // Jump back to today whenever the tab or app comes back into view.
-            .onAppear { selectedDay = nil }
+            .onAppear { selectedDay = nil; weekOffset = 0 }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { selectedDay = nil }
+                if phase == .active { selectedDay = nil; weekOffset = 0 }
             }
             .refreshable { await store.sync(force: true) }
         }
@@ -155,11 +161,43 @@ private struct ScheduleTabView: View {
         Binding(
             get: {
                 if let selectedDay, days.contains(where: { $0.date == selectedDay }) { return selectedDay }
+                if weekOffset != 0 { return days.first?.date ?? .now }
                 let today = days.first { calendar.isDateInToday($0.date) }
                 return (today ?? days.first { $0.date > .now } ?? days.last)?.date ?? .now
             },
             set: { selectedDay = $0 }
         )
+    }
+}
+
+/// Previous / next week buttons with the week number, plus a "today" shortcut.
+private struct WeekNavigator: ToolbarContent {
+    @Binding var offset: Int
+    let reference: Date
+    var onChange: () -> Void = {}
+
+    private var title: String {
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.firstWeekday = 2
+        let date = calendar.date(byAdding: .weekOfYear, value: offset, to: reference) ?? reference
+        return "Week \(calendar.component(.weekOfYear, from: date))"
+    }
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            HStack {
+                Button { offset -= 1; onChange() } label: { Image(systemName: "chevron.left") }
+                    .accessibilityLabel("Previous week")
+                Text(title).font(.headline).monospacedDigit()
+                Button { offset += 1; onChange() } label: { Image(systemName: "chevron.right") }
+                    .accessibilityLabel("Next week")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            if offset != 0 {
+                Button("Today") { offset = 0; onChange() }
+            }
+        }
     }
 }
 
@@ -352,6 +390,14 @@ private struct NotificationsTabView: View {
 private struct LunchTabView: View {
     @Environment(SyncStore.self) private var store
     @State private var mode: LunchMenuMode = ScheduleCache.lunchMenuMode
+    @State private var weekOffset = 0
+
+    private var weekStart: Date {
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.firstWeekday = 2
+        let date = calendar.date(byAdding: .weekOfYear, value: weekOffset, to: .now) ?? .now
+        return calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? date
+    }
 
     var body: some View {
         NavigationStack {
@@ -364,7 +410,12 @@ private struct LunchTabView: View {
                         .pickerStyle(.segmented)
                         .onChange(of: mode) { _, newValue in ScheduleCache.lunchMenuMode = newValue }
 
-                        ForEach(menu.days) { day in
+                        let end = Calendar.current.date(byAdding: .day, value: 7, to: weekStart) ?? weekStart
+                        let days = menu.days.filter { $0.date >= weekStart && $0.date < end }
+                        if days.isEmpty {
+                            Text("No lunch menu published for this week").foregroundStyle(.secondary)
+                        }
+                        ForEach(days) { day in
                             Section(day.date.formatted(.dateTime.weekday(.wide).day().month())) {
                                 let dishes = day.dishes(for: mode)
                                 if dishes.isEmpty {
@@ -383,6 +434,9 @@ private struct LunchTabView: View {
                 }
             }
             .navigationTitle("Lunch")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { WeekNavigator(offset: $weekOffset, reference: .now) }
+            .onAppear { weekOffset = 0 }
             .refreshable { await store.sync(force: true) }
         }
     }

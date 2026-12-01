@@ -144,6 +144,13 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: SchoolSoftWidget
+    entitlements:
+      path: App/SchoolSoftWidget-iOS.entitlements
+      properties:
+        # Shared Keychain group (works with a free account, unlike App
+        # Groups) so the widget can reuse the login saved by the app.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)com.dessimondi.SchoolSoftWidget.shared
 
   SchoolSoftWidgetExtension-iOS:
     type: app-extension
@@ -161,3 +168,10 @@ targets:
         INFOPLIST_FILE: Widget/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: SchoolSoft Schedule
         TARGETED_DEVICE_FAMILY: "1,2"
+    entitlements:
+      path: Widget/SchoolSoftWidgetExtension-iOS.entitlements
+      properties:
+        # Shared Keychain group (works with a free account, unlike App
+        # Groups) so the widget can reuse the login saved by the app.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)com.dessimondi.SchoolSoftWidget.shared

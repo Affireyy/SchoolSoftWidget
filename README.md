@@ -10,7 +10,7 @@ The main macOS app is deliberately minimal and conventional: it provides SchoolS
 
 - **Native macOS & WidgetKit**: Built with pure SwiftUI and WidgetKit; supports `.systemSmall`, `.systemMedium`, and `.systemLarge` widget sizes.
 - **Dynamic Timeline Transitions**: macOS schedule widgets receive sorted entries at lesson start/end times across the cached week and at day boundaries. The timeline reloads at its end rather than polling every 30 minutes; syncing from the app reloads widget timelines.
-- **Platform-specific data sharing**: macOS uses a shared cache file readable by the widget extension. On iOS, where free developer accounts cannot use App Groups, each widget fetches its own data from the credentials in its widget configuration.
+- **Platform-specific data sharing**: macOS uses a shared cache file readable by the widget extension. On iOS, where free developer accounts cannot use App Groups, each widget fetches its own data, signing in with the login you saved in the app (shared Keychain group). Widget settings can override it.
 - **Keychain Storage**: The companion app stores its password in the system Keychain. iOS widgets use their own configured credentials and do not read the app's Keychain.
 - **Schedule details**: The iOS app highlights the current lesson and displays the break duration between lessons.
 - **Flexible SchoolSoft Service**:
@@ -53,7 +53,7 @@ SchoolSoftWidgetStarter/
 
 ### 1. Requirements
 - macOS 14.0 (Sonoma) or newer, or iOS/iPadOS 17.0 or newer.
-- iOS: build the `SchoolSoftWidget-iOS` scheme. Free developer accounts are supported; each widget is configured with its own SchoolSoft login because iOS widgets cannot share the app's cache without an App Group. Sparkle auto-update and the Finder reveal button are macOS-only.
+- iOS: build the `SchoolSoftWidget-iOS` scheme. Free developer accounts are supported; widgets reuse the app's saved login through a shared Keychain group and fetch their own data, because iOS widgets cannot share the app's cache without an App Group. Sparkle auto-update and the Finder reveal button are macOS-only.
 - Xcode 15+ installed at `/Applications/Xcode.app`.
 - XcodeGen:
   ```sh
