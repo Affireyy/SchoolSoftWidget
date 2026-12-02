@@ -67,9 +67,15 @@ struct AccountView: View {
                 SecureField("Password", text: $password)
                     .textContentType(.password)
 
+                #if os(macOS)
+                Text("Your password is encrypted and stored exclusively in the system Keychain.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                #else
                 Text("Your password is stored in the system Keychain. Once signed in, the app syncs automatically.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                #endif
             }
 
             Section("Synchronization") {
@@ -152,15 +158,23 @@ struct AccountView: View {
 
         Task { @MainActor in
             do {
+                #if os(iOS)
                 let snapshot = try await liveService.fetchSnapshot(using: creds)
                 ScheduleCache.save(snapshot.schedule)
                 if let lunchMenu = snapshot.lunchMenu { ScheduleCache.save(lunchMenu) }
                 if let notifications = snapshot.notifications { ScheduleCache.save(notifications) }
-                #if os(iOS)
                 store.reload()
-                #endif
                 statusType = .success
                 statusMessage = "Successfully synchronized schedule (\(snapshot.schedule.lessons.count) lessons found)."
+                #else
+                let schedule = try await liveService.fetchSchedule(using: creds)
+                ScheduleCache.save(schedule)
+                statusType = .success
+                statusMessage = "Successfully synchronized schedule (\(schedule.lessons.count) lessons found)."
+                if let lunchMenu = try? await liveService.fetchLunchMenu(using: creds) {
+                    ScheduleCache.save(lunchMenu)
+                }
+                #endif
             } catch {
                 ScheduleCache.recordError(error.localizedDescription)
                 statusType = .error

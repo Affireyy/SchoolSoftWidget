@@ -408,19 +408,32 @@ private struct LunchTabView: View {
         NavigationStack {
             Group {
                 if let menu = store.lunchMenu, !menu.days.isEmpty {
-                    List {
-                        let end = Calendar.current.date(byAdding: .day, value: 7, to: weekStart) ?? weekStart
-                        let days = menu.days.filter { $0.date >= weekStart && $0.date < end }
-                        if days.isEmpty {
-                            Text("No lunch menu published for this week").foregroundStyle(.secondary)
-                        }
-                        ForEach(days) { day in
-                            Section(day.date.formatted(.dateTime.weekday(.wide).day().month())) {
-                                let dishes = day.dishes(for: mode)
-                                if dishes.isEmpty {
-                                    Text("No lunch listed").foregroundStyle(.secondary)
+                    TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                        List {
+                            let end = Calendar.current.date(byAdding: .day, value: 7, to: weekStart) ?? weekStart
+                            let days = menu.days.filter { $0.date >= weekStart && $0.date < end }
+                            if days.isEmpty {
+                                Text("No lunch menu published for this week").foregroundStyle(.secondary)
+                            }
+                            ForEach(days) { day in
+                                let comparison = Calendar.current.compare(day.date, to: timeline.date, toGranularity: .day)
+                                let isToday = comparison == .orderedSame
+                                let isPast = comparison == .orderedAscending
+                                Section {
+                                    let dishes = day.dishes(for: mode)
+                                    if dishes.isEmpty {
+                                        Text("No lunch listed").foregroundStyle(.secondary)
+                                    }
+                                    ForEach(dishes, id: \.self) { Text($0) }
+                                } header: {
+                                    HStack {
+                                        Text(day.date.formatted(.dateTime.weekday(.wide).day().month()))
+                                        if isToday { Text("Today") }
+                                    }
+                                    .foregroundStyle(isToday ? Color.accentColor : Color.secondary)
                                 }
-                                ForEach(dishes, id: \.self) { Text($0) }
+                                .foregroundStyle(isPast ? Color.secondary : Color.primary)
+                                .listRowBackground(isToday ? Color.accentColor.opacity(0.14) : nil)
                             }
                         }
                     }

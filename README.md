@@ -11,7 +11,7 @@ The main macOS app is deliberately minimal and conventional: it provides SchoolS
 - **Native macOS & WidgetKit**: Built with pure SwiftUI and WidgetKit; supports `.systemSmall`, `.systemMedium`, and `.systemLarge` widget sizes.
 - **Dynamic Timeline Transitions**: macOS schedule widgets receive sorted entries at lesson start/end times across the cached week and at day boundaries. The timeline reloads at its end rather than polling every 30 minutes; syncing from the app reloads widget timelines.
 - **Platform-specific data sharing**: macOS uses a shared cache file readable by the widget extension. On iOS, where free developer accounts cannot use App Groups, each widget fetches its own data, signing in with the login you saved in the app (shared Keychain group). Widget settings can override it.
-- **Keychain Storage**: The companion app stores its password in the system Keychain. iOS widgets use their own configured credentials and do not read the app's Keychain.
+- **Keychain Storage**: The companion app stores its password in the system Keychain. iOS widgets can use the app's saved login when both are signed with the shared Keychain access group.
 - **Schedule details**: The iOS app highlights the current lesson and displays the break duration between lessons.
 - **Flexible SchoolSoft Service**:
   - `SchoolSoftClient`: Direct integration with SchoolSoft mobile REST API endpoints (`/rest/app/login` and `/rest/app/lessons`).
@@ -88,7 +88,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
 3. Under the **Signing & Capabilities** tab:
    - For **`SchoolSoftWidget`**: Select your Apple Development Team (or Personal Team) and verify **Automatic Signing** is checked.
    - For **`SchoolSoftWidgetExtension`**: Select the same Team.
-   - Both targets will automatically share the App Group `UDWA7LNKRM.com.dessimondi.SchoolSoftWidget` (or your configured team prefix).
+   - On iOS, the app and widget use a shared Keychain access group; the signing tool must preserve a matching group for both.
 
 ### 2. Interactive Widget Previews
 - Open `Widget/ScheduleWidget.swift` in Xcode.

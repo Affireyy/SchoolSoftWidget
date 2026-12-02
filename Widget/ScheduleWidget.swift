@@ -64,8 +64,10 @@ private func makeScheduleTimeline(
     reloadAfter: Date? = nil
 ) -> Timeline<ScheduleEntry> {
     var transitionDates = Set<Date>()
-    let horizon = currentDate.addingTimeInterval(8 * 86_400)
-    for lesson in schedule?.lessons ?? [] where lesson.start < horizon {
+    for lesson in schedule?.lessons ?? [] {
+        #if os(iOS)
+        if lesson.start >= currentDate.addingTimeInterval(8 * 86_400) { continue }
+        #endif
         if lesson.start > currentDate { transitionDates.insert(lesson.start) }
         if lesson.end > currentDate { transitionDates.insert(lesson.end) }
     }

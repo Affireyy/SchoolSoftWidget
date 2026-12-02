@@ -722,6 +722,9 @@ private struct LessonDTO: Codable {
         let activeWeeks = Set(weeksIntArray ?? []).union(periodWeeksIntArray ?? [])
         guard !activeWeeks.isEmpty, activeWeeks.contains(weekOfYear) else { return nil }
         let isCancelled = excludingWeeksIntArray?.contains(weekOfYear) ?? false
+        #if os(macOS)
+        if isCancelled { return nil }
+        #endif
 
         guard let dayId, (0...4).contains(dayId) else { return nil }
         guard let day = calendar.date(byAdding: .day, value: dayId, to: weekStart) else { return nil }

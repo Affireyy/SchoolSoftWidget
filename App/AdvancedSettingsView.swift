@@ -12,10 +12,12 @@ import WidgetKit
 /// counterpart before the two were split apart.
 struct AdvancedSettingsView: View {
     @AppStorage("username") private var username = ""
+    #if os(iOS)
     @AppStorage("schoolURL") private var schoolURL = ""
     @State private var diagnostics = ""
     @State private var showDiagnostics = false
     @State private var isRunningDiagnostics = false
+    #endif
     @State private var cachedSchedule: Schedule? = ScheduleCache.load()
     @State private var statusMessage: String?
 
@@ -81,6 +83,7 @@ struct AdvancedSettingsView: View {
                 .font(.footnote)
             }
 
+            #if os(iOS)
             Section("Diagnostics") {
                 Text("Tests each SchoolSoft connection with your saved login and shows the raw results, which you can share when something isn't syncing.")
                     .font(.footnote)
@@ -90,6 +93,7 @@ struct AdvancedSettingsView: View {
                     .font(.footnote)
                     .disabled(isRunningDiagnostics)
             }
+            #endif
 
             Section("Developer / Testing") {
                 Text("Loads placeholder data so you can preview the widgets without a real SchoolSoft account.")
@@ -120,6 +124,7 @@ struct AdvancedSettingsView: View {
         .onAppear {
             cachedSchedule = ScheduleCache.load()
         }
+        #if os(iOS)
         .sheet(isPresented: $showDiagnostics) {
             NavigationStack {
                 ScrollView {
@@ -134,12 +139,11 @@ struct AdvancedSettingsView: View {
                     ToolbarItem(placement: .cancellationAction) { ShareLink(item: diagnostics) }
                 }
             }
-            #if os(macOS)
-            .frame(minWidth: 480, minHeight: 400)
-            #endif
         }
+        #endif
     }
 
+    #if os(iOS)
     private func runDiagnostics() {
         guard let password = KeychainHelper.get(for: username), !schoolURL.isEmpty, !username.isEmpty else {
             diagnostics = "Sign in on the Account screen first."
@@ -154,6 +158,7 @@ struct AdvancedSettingsView: View {
             showDiagnostics = true
         }
     }
+    #endif
 
     private func loadSampleSchedule() {
         let sample = Schedule.sample
